@@ -1,0 +1,5 @@
+# Python dependencies vendored into lib/ by `ucc-gen build`.
+# The TAXII client itself uses only the Python standard library.
+splunktaucclib>=8.0.0,<9
+solnlib>=8.0.0,<9
+splunk-sdk>=2.1.0,<4

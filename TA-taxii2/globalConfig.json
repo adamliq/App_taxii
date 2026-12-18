@@ -1,0 +1,914 @@
+{
+    "pages": {
+        "configuration": {
+            "title": "Configuration",
+            "description": "Credentials (stored in Splunk's credential manager), proxy and logging for TAXII 2 feeds.",
+            "tabs": [
+                {
+                    "name": "account",
+                    "title": "Credentials",
+                    "formTitle": "Credential",
+                    "table": {
+                        "actions": [
+                            "edit",
+                            "delete",
+                            "clone"
+                        ],
+                        "header": [
+                            {
+                                "label": "Name",
+                                "field": "name"
+                            },
+                            {
+                                "label": "Auth type",
+                                "field": "auth_type",
+                                "mapping": {
+                                    "basic": "Username / password",
+                                    "api_key": "API key header",
+                                    "bearer": "Bearer token",
+                                    "none": "None"
+                                }
+                            },
+                            {
+                                "label": "Username",
+                                "field": "username"
+                            }
+                        ]
+                    },
+                    "entity": [
+                        {
+                            "type": "text",
+                            "field": "name",
+                            "label": "Name",
+                            "required": true,
+                            "help": "A unique name for this credential, e.g. vendor_x_taxii. Feeds reference it by name.",
+                            "validators": [
+                                {
+                                    "type": "regex",
+                                    "pattern": "^[a-zA-Z]\\w*$",
+                                    "errorMsg": "Credential name must begin with a letter and consist exclusively of alphanumeric characters and underscores."
+                                },
+                                {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 100,
+                                    "errorMsg": "Length of credential name should be between 1 and 100."
+                                }
+                            ]
+                        },
+                        {
+                            "type": "singleSelect",
+                            "field": "auth_type",
+                            "label": "Authentication type",
+                            "required": true,
+                            "defaultValue": "basic",
+                            "help": "How the TAXII server authenticates requests.",
+                            "validators": [
+                                {
+                                    "type": "regex",
+                                    "pattern": "^(basic|api_key|bearer|none)$",
+                                    "errorMsg": "Authentication type must be basic, api_key, bearer or none."
+                                }
+                            ],
+                            "options": {
+                                "disableSearch": true,
+                                "autoCompleteFields": [
+                                    {
+                                        "value": "basic",
+                                        "label": "Username / password (HTTP Basic)"
+                                    },
+                                    {
+                                        "value": "api_key",
+                                        "label": "API key header"
+                                    },
+                                    {
+                                        "value": "bearer",
+                                        "label": "Bearer token"
+                                    },
+                                    {
+                                        "value": "none",
+                                        "label": "None (anonymous or client certificate only)"
+                                    }
+                                ]
+                            },
+                            "modifyFieldsOnValue": [
+                                {
+                                    "fieldValue": "basic",
+                                    "fieldsToModify": [
+                                        {
+                                            "fieldId": "username",
+                                            "display": true,
+                                            "required": true
+                                        },
+                                        {
+                                            "fieldId": "password",
+                                            "display": true,
+                                            "required": true
+                                        },
+                                        {
+                                            "fieldId": "api_key_header",
+                                            "display": false,
+                                            "required": false
+                                        },
+                                        {
+                                            "fieldId": "api_key",
+                                            "display": false,
+                                            "required": false
+                                        }
+                                    ]
+                                },
+                                {
+                                    "fieldValue": "api_key",
+                                    "fieldsToModify": [
+                                        {
+                                            "fieldId": "username",
+                                            "display": false,
+                                            "required": false
+                                        },
+                                        {
+                                            "fieldId": "password",
+                                            "display": false,
+                                            "required": false
+                                        },
+                                        {
+                                            "fieldId": "api_key_header",
+                                            "display": true,
+                                            "required": true
+                                        },
+                                        {
+                                            "fieldId": "api_key",
+                                            "display": true,
+                                            "required": true,
+                                            "label": "API key",
+                                            "help": "API key value. Stored encrypted in Splunk's credential store (storage/passwords)."
+                                        }
+                                    ]
+                                },
+                                {
+                                    "fieldValue": "bearer",
+                                    "fieldsToModify": [
+                                        {
+                                            "fieldId": "username",
+                                            "display": false,
+                                            "required": false
+                                        },
+                                        {
+                                            "fieldId": "password",
+                                            "display": false,
+                                            "required": false
+                                        },
+                                        {
+                                            "fieldId": "api_key_header",
+                                            "display": false,
+                                            "required": false
+                                        },
+                                        {
+                                            "fieldId": "api_key",
+                                            "display": true,
+                                            "required": true,
+                                            "label": "Bearer token",
+                                            "help": "Token sent as 'Authorization: Bearer <token>'. Stored encrypted in Splunk's credential store."
+                                        }
+                                    ]
+                                },
+                                {
+                                    "fieldValue": "none",
+                                    "fieldsToModify": [
+                                        {
+                                            "fieldId": "username",
+                                            "display": false,
+                                            "required": false
+                                        },
+                                        {
+                                            "fieldId": "password",
+                                            "display": false,
+                                            "required": false
+                                        },
+                                        {
+                                            "fieldId": "api_key_header",
+                                            "display": false,
+                                            "required": false
+                                        },
+                                        {
+                                            "fieldId": "api_key",
+                                            "display": false,
+                                            "required": false
+                                        }
+                                    ]
+                                }
+                            ]
+                        },
+                        {
+                            "type": "text",
+                            "field": "username",
+                            "label": "Username",
+                            "required": false,
+                            "help": "TAXII username (TIF: taxii_username).",
+                            "validators": [
+                                {
+                                    "type": "string",
+                                    "minLength": 0,
+                                    "maxLength": 1024,
+                                    "errorMsg": "Max length of username is 1024."
+                                }
+                            ]
+                        },
+                        {
+                            "type": "text",
+                            "field": "password",
+                            "label": "Password",
+                            "required": false,
+                            "encrypted": true,
+                            "help": "TAXII password (TIF: taxii_password). Stored encrypted in Splunk's credential store (storage/passwords).",
+                            "validators": [
+                                {
+                                    "type": "string",
+                                    "minLength": 0,
+                                    "maxLength": 8192,
+                                    "errorMsg": "Max length of password is 8192."
+                                }
+                            ]
+                        },
+                        {
+                            "type": "text",
+                            "field": "api_key_header",
+                            "label": "API key header name",
+                            "required": false,
+                            "defaultValue": "X-API-Key",
+                            "help": "HTTP header that carries the API key, e.g. X-API-Key.",
+                            "validators": [
+                                {
+                                    "type": "regex",
+                                    "pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,256}$",
+                                    "errorMsg": "Header name must be a valid HTTP token (letters, digits and -_. etc., no spaces or colon)."
+                                }
+                            ]
+                        },
+                        {
+                            "type": "text",
+                            "field": "api_key",
+                            "label": "API key",
+                            "required": false,
+                            "encrypted": true,
+                            "help": "API key or bearer token. Stored encrypted in Splunk's credential store (storage/passwords).",
+                            "validators": [
+                                {
+                                    "type": "string",
+                                    "minLength": 0,
+                                    "maxLength": 8192,
+                                    "errorMsg": "Max length of API key / token is 8192."
+                                }
+                            ]
+                        },
+                        {
+                            "type": "textarea",
+                            "field": "client_cert_pem",
+                            "label": "Client certificate (PEM)",
+                            "required": false,
+                            "encrypted": true,
+                            "help": "Optional client certificate for mutual TLS (TIF: cert_file), PEM text including the BEGIN/END lines. Stored encrypted.",
+                            "options": {
+                                "rowsMin": 3,
+                                "rowsMax": 10
+                            },
+                            "validators": [
+                                {
+                                    "type": "string",
+                                    "minLength": 0,
+                                    "maxLength": 65536,
+                                    "errorMsg": "Certificate PEM must be at most 65536 characters."
+                                }
+                            ]
+                        },
+                        {
+                            "type": "textarea",
+                            "field": "client_key_pem",
+                            "label": "Client private key (PEM)",
+                            "required": false,
+                            "encrypted": true,
+                            "help": "Optional unencrypted private key for the client certificate (TIF: key_file), PEM text. Stored encrypted.",
+                            "options": {
+                                "rowsMin": 3,
+                                "rowsMax": 10
+                            },
+                            "validators": [
+                                {
+                                    "type": "string",
+                                    "minLength": 0,
+                                    "maxLength": 65536,
+                                    "errorMsg": "Private key PEM must be at most 65536 characters."
+                                }
+                            ]
+                        },
+                        {
+                            "type": "textarea",
+                            "field": "ca_bundle_pem",
+                            "label": "Additional trusted CA certificates (PEM)",
+                            "required": false,
+                            "help": "Optional CA certificate(s) for servers signed by a private PKI. Added to the default trust store; certificate verification is never disabled.",
+                            "options": {
+                                "rowsMin": 3,
+                                "rowsMax": 10
+                            },
+                            "validators": [
+                                {
+                                    "type": "string",
+                                    "minLength": 0,
+                                    "maxLength": 262144,
+                                    "errorMsg": "CA bundle must be at most 262144 characters."
+                                }
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "name": "proxy",
+                    "title": "Proxy",
+                    "entity": [
+                        {
+                            "type": "checkbox",
+                            "field": "proxy_enabled",
+                            "label": "Enable",
+                            "help": "Proxy is only used by feeds that have 'Use proxy' ticked."
+                        },
+                        {
+                            "type": "singleSelect",
+                            "field": "proxy_type",
+                            "label": "Proxy type",
+                            "required": false,
+                            "defaultValue": "http",
+                            "help": "HTTP proxy. HTTPS TAXII traffic is tunnelled with CONNECT; TLS is end-to-end to the TAXII server.",
+                            "validators": [
+                                {
+                                    "type": "regex",
+                                    "pattern": "^(http)?$",
+                                    "errorMsg": "Only HTTP proxies are supported."
+                                }
+                            ],
+                            "options": {
+                                "disableSearch": true,
+                                "autoCompleteFields": [
+                                    {
+                                        "value": "http",
+                                        "label": "http"
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "type": "text",
+                            "field": "proxy_url",
+                            "label": "Host",
+                            "required": false,
+                            "help": "Proxy host name or IP address (no scheme), e.g. proxy.example.com.",
+                            "validators": [
+                                {
+                                    "type": "string",
+                                    "minLength": 0,
+                                    "maxLength": 4096,
+                                    "errorMsg": "Max host length is 4096."
+                                },
+                                {
+                                    "type": "regex",
+                                    "pattern": "^[A-Za-z0-9.\\-\\[\\]:]*$",
+                                    "errorMsg": "Proxy host must be a host name or IP address without scheme, port or path."
+                                }
+                            ]
+                        },
+                        {
+                            "type": "text",
+                            "field": "proxy_port",
+                            "label": "Port",
+                            "required": false,
+                            "validators": [
+                                {
+                                    "type": "number",
+                                    "range": [
+                                        1,
+                                        65535
+                                    ],
+                                    "isInteger": true,
+                                    "errorMsg": "Port must be between 1 and 65535."
+                                }
+                            ]
+                        },
+                        {
+                            "type": "text",
+                            "field": "proxy_username",
+                            "label": "Username",
+                            "required": false,
+                            "validators": [
+                                {
+                                    "type": "string",
+                                    "minLength": 0,
+                                    "maxLength": 1024,
+                                    "errorMsg": "Max length of username is 1024."
+                                }
+                            ]
+                        },
+                        {
+                            "type": "text",
+                            "field": "proxy_password",
+                            "label": "Password",
+                            "required": false,
+                            "encrypted": true,
+                            "help": "Stored encrypted in Splunk's credential store (storage/passwords).",
+                            "validators": [
+                                {
+                                    "type": "string",
+                                    "minLength": 0,
+                                    "maxLength": 8192,
+                                    "errorMsg": "Max length of password is 8192."
+                                }
+                            ]
+                        }
+                    ],
+                    "options": {
+                        "saveValidator": "function(formData) { if (!formData.proxy_enabled || formData.proxy_enabled === '0') { return true; } if (!formData.proxy_url) { return 'Proxy host can not be empty'; } if (!formData.proxy_port) { return 'Proxy port can not be empty'; } return true; }"
+                    }
+                },
+                {
+                    "type": "loggingTab"
+                }
+            ]
+        },
+        "inputs": {
+            "title": "TAXII 2 Feeds",
+            "description": "Create and manage TAXII 2.0 / 2.1 collection feeds.",
+            "services": [
+                {
+                    "name": "taxii2_feed",
+                    "title": "TAXII 2 Feed",
+                    "entity": [
+                        {
+                            "type": "text",
+                            "field": "name",
+                            "label": "Name",
+                            "required": true,
+                            "help": "A unique name for the feed (used as source taxii2://<name> and as the checkpoint key).",
+                            "validators": [
+                                {
+                                    "type": "regex",
+                                    "pattern": "^[a-zA-Z]\\w*$",
+                                    "errorMsg": "Feed name must begin with a letter and consist exclusively of alphanumeric characters and underscores."
+                                },
+                                {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 100,
+                                    "errorMsg": "Length of feed name should be between 1 and 100."
+                                }
+                            ]
+                        },
+                        {
+                            "type": "text",
+                            "field": "description",
+                            "label": "Description",
+                            "required": false,
+                            "validators": [
+                                {
+                                    "type": "string",
+                                    "minLength": 0,
+                                    "maxLength": 1024,
+                                    "errorMsg": "Max length of description is 1024."
+                                }
+                            ]
+                        },
+                        {
+                            "type": "text",
+                            "field": "url",
+                            "label": "TAXII URL",
+                            "required": true,
+                            "help": "HTTPS Discovery URL (e.g. https://taxii.example.com/taxii2/) or API Root URL (e.g. https://taxii.example.com/api1/). Auto-detected.",
+                            "validators": [
+                                {
+                                    "type": "regex",
+                                    "pattern": "^https://\\S+$",
+                                    "errorMsg": "URL must start with https:// and contain no spaces."
+                                },
+                                {
+                                    "type": "string",
+                                    "minLength": 9,
+                                    "maxLength": 2048,
+                                    "errorMsg": "URL length must be between 9 and 2048."
+                                }
+                            ]
+                        },
+                        {
+                            "type": "text",
+                            "field": "api_root",
+                            "label": "API root",
+                            "required": false,
+                            "help": "Optional. When the URL is a Discovery URL, choose an API root by URL or title. Blank = the server's default API root, else the first listed.",
+                            "validators": [
+                                {
+                                    "type": "string",
+                                    "minLength": 0,
+                                    "maxLength": 2048,
+                                    "errorMsg": "Max length of API root is 2048."
+                                }
+                            ]
+                        },
+                        {
+                            "type": "text",
+                            "field": "collection",
+                            "label": "Collection",
+                            "required": true,
+                            "help": "Collection ID or title (TIF: collection). Use '| taxii2collections' to list available collections.",
+                            "validators": [
+                                {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 1024,
+                                    "errorMsg": "Collection length must be between 1 and 1024."
+                                }
+                            ]
+                        },
+                        {
+                            "type": "singleSelect",
+                            "field": "taxii_version",
+                            "label": "TAXII version",
+                            "required": true,
+                            "defaultValue": "auto",
+                            "help": "Auto negotiates 2.1 first and falls back to 2.0.",
+                            "validators": [
+                                {
+                                    "type": "regex",
+                                    "pattern": "^(auto|2\\.0|2\\.1)$",
+                                    "errorMsg": "TAXII version must be auto, 2.0 or 2.1."
+                                }
+                            ],
+                            "options": {
+                                "disableSearch": true,
+                                "autoCompleteFields": [
+                                    {
+                                        "value": "auto",
+                                        "label": "Auto-detect"
+                                    },
+                                    {
+                                        "value": "2.1",
+                                        "label": "TAXII 2.1"
+                                    },
+                                    {
+                                        "value": "2.0",
+                                        "label": "TAXII 2.0"
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "type": "singleSelect",
+                            "field": "account",
+                            "label": "Credential",
+                            "required": false,
+                            "help": "Credential from Configuration > Credentials. Leave blank for anonymous access.",
+                            "validators": [
+                                {
+                                    "type": "regex",
+                                    "pattern": "^([a-zA-Z]\\w*)?$",
+                                    "errorMsg": "Credential must be the name of an existing credential."
+                                }
+                            ],
+                            "options": {
+                                "referenceName": "account"
+                            }
+                        },
+                        {
+                            "type": "interval",
+                            "field": "interval",
+                            "label": "Interval",
+                            "required": true,
+                            "defaultValue": "3600",
+                            "options": {
+                                "range": [
+                                    60,
+                                    86400
+                                ]
+                            },
+                            "help": "Polling interval in seconds (60-86400)."
+                        },
+                        {
+                            "type": "index",
+                            "field": "index",
+                            "label": "Index",
+                            "defaultValue": "default",
+                            "required": true
+                        },
+                        {
+                            "type": "text",
+                            "field": "initial_lookback",
+                            "label": "Initial lookback (days)",
+                            "defaultValue": "30",
+                            "help": "Days of history requested on the first poll (TIF earliest=-30d). 0 = everything the server has.",
+                            "required": false,
+                            "validators": [
+                                {
+                                    "type": "number",
+                                    "range": [
+                                        0,
+                                        36500
+                                    ],
+                                    "isInteger": true,
+                                    "errorMsg": "Initial lookback (days) must be a whole number between 0 and 36500."
+                                }
+                            ]
+                        },
+                        {
+                            "type": "text",
+                            "field": "object_types",
+                            "label": "STIX object types",
+                            "required": false,
+                            "help": "Optional comma-separated STIX types to request (match[type]), e.g. indicator,malware. Blank = all.",
+                            "validators": [
+                                {
+                                    "type": "regex",
+                                    "pattern": "^\\s*([a-z0-9][a-z0-9-]*\\s*(,\\s*[a-z0-9][a-z0-9-]*\\s*)*)?$",
+                                    "errorMsg": "Use a comma-separated list of lower-case STIX types, e.g. indicator,malware."
+                                }
+                            ]
+                        },
+                        {
+                            "type": "text",
+                            "field": "page_size",
+                            "label": "Page size",
+                            "defaultValue": "1000",
+                            "help": "Objects requested per page (1-10000).",
+                            "required": false,
+                            "validators": [
+                                {
+                                    "type": "number",
+                                    "range": [
+                                        1,
+                                        10000
+                                    ],
+                                    "isInteger": true,
+                                    "errorMsg": "Page size must be a whole number between 1 and 10000."
+                                }
+                            ]
+                        },
+                        {
+                            "type": "text",
+                            "field": "max_objects_per_run",
+                            "label": "Max objects per run",
+                            "defaultValue": "0",
+                            "help": "0 = unlimited. When the cap is hit the next run resumes from the checkpoint.",
+                            "required": false,
+                            "validators": [
+                                {
+                                    "type": "number",
+                                    "range": [
+                                        0,
+                                        100000000
+                                    ],
+                                    "isInteger": true,
+                                    "errorMsg": "Max objects per run must be a whole number between 0 and 100000000."
+                                }
+                            ]
+                        },
+                        {
+                            "type": "text",
+                            "field": "timeout",
+                            "label": "HTTP timeout (seconds)",
+                            "defaultValue": "60",
+                            "help": "Per-request timeout in seconds (5-600).",
+                            "required": false,
+                            "validators": [
+                                {
+                                    "type": "number",
+                                    "range": [
+                                        5,
+                                        600
+                                    ],
+                                    "isInteger": true,
+                                    "errorMsg": "HTTP timeout (seconds) must be a whole number between 5 and 600."
+                                }
+                            ]
+                        },
+                        {
+                            "type": "text",
+                            "field": "weight",
+                            "label": "Weight",
+                            "defaultValue": "60",
+                            "help": "Threat intel weight 1-100 (TIF weight), written into each event.",
+                            "required": false,
+                            "validators": [
+                                {
+                                    "type": "number",
+                                    "range": [
+                                        1,
+                                        100
+                                    ],
+                                    "isInteger": true,
+                                    "errorMsg": "Weight must be a whole number between 1 and 100."
+                                }
+                            ]
+                        },
+                        {
+                            "type": "text",
+                            "field": "threat_category",
+                            "label": "Threat category",
+                            "required": false,
+                            "help": "Optional label written into each event (x_splunk_taxii2.threat_category).",
+                            "validators": [
+                                {
+                                    "type": "string",
+                                    "minLength": 0,
+                                    "maxLength": 256,
+                                    "errorMsg": "Max length of threat category is 256."
+                                }
+                            ]
+                        },
+                        {
+                            "type": "checkbox",
+                            "field": "use_proxy",
+                            "label": "Use proxy",
+                            "defaultValue": 0,
+                            "help": "Route this feed through the proxy configured in Configuration > Proxy."
+                        }
+                    ],
+                    "inputHelperModule": "taxii2_feed_helper",
+                    "groups": [
+                        {
+                            "label": "Feed",
+                            "fields": [
+                                "name",
+                                "description",
+                                "url",
+                                "api_root",
+                                "collection",
+                                "taxii_version",
+                                "account",
+                                "interval",
+                                "index"
+                            ]
+                        },
+                        {
+                            "label": "Collection polling",
+                            "options": {
+                                "isExpandable": true,
+                                "expand": false
+                            },
+                            "fields": [
+                                "initial_lookback",
+                                "object_types",
+                                "page_size",
+                                "max_objects_per_run",
+                                "timeout",
+                                "use_proxy"
+                            ]
+                        },
+                        {
+                            "label": "Threat intelligence",
+                            "options": {
+                                "isExpandable": true,
+                                "expand": false
+                            },
+                            "fields": [
+                                "weight",
+                                "threat_category"
+                            ]
+                        }
+                    ]
+                }
+            ],
+            "table": {
+                "actions": [
+                    "edit",
+                    "delete",
+                    "clone"
+                ],
+                "header": [
+                    {
+                        "label": "Name",
+                        "field": "name"
+                    },
+                    {
+                        "label": "URL",
+                        "field": "url"
+                    },
+                    {
+                        "label": "Collection",
+                        "field": "collection"
+                    },
+                    {
+                        "label": "Account",
+                        "field": "account"
+                    },
+                    {
+                        "label": "Interval",
+                        "field": "interval"
+                    },
+                    {
+                        "label": "Index",
+                        "field": "index"
+                    },
+                    {
+                        "label": "Status",
+                        "field": "disabled"
+                    }
+                ],
+                "moreInfo": [
+                    {
+                        "label": "Name",
+                        "field": "name"
+                    },
+                    {
+                        "label": "Description",
+                        "field": "description"
+                    },
+                    {
+                        "label": "URL",
+                        "field": "url"
+                    },
+                    {
+                        "label": "API root",
+                        "field": "api_root"
+                    },
+                    {
+                        "label": "Collection",
+                        "field": "collection"
+                    },
+                    {
+                        "label": "TAXII version",
+                        "field": "taxii_version"
+                    },
+                    {
+                        "label": "Credential",
+                        "field": "account"
+                    },
+                    {
+                        "label": "Interval",
+                        "field": "interval"
+                    },
+                    {
+                        "label": "Index",
+                        "field": "index"
+                    },
+                    {
+                        "label": "Initial lookback (days)",
+                        "field": "initial_lookback"
+                    },
+                    {
+                        "label": "STIX object types",
+                        "field": "object_types"
+                    },
+                    {
+                        "label": "Page size",
+                        "field": "page_size"
+                    },
+                    {
+                        "label": "Max objects per run",
+                        "field": "max_objects_per_run"
+                    },
+                    {
+                        "label": "Timeout",
+                        "field": "timeout"
+                    },
+                    {
+                        "label": "Weight",
+                        "field": "weight"
+                    },
+                    {
+                        "label": "Threat category",
+                        "field": "threat_category"
+                    },
+                    {
+                        "label": "Use proxy",
+                        "field": "use_proxy",
+                        "mapping": {
+                            "0": "No",
+                            "1": "Yes",
+                            "false": "No",
+                            "true": "Yes"
+                        }
+                    },
+                    {
+                        "label": "Status",
+                        "field": "disabled",
+                        "mapping": {
+                            "true": "Inactive",
+                            "false": "Active"
+                        }
+                    }
+                ]
+            }
+        }
+    },
+    "meta": {
+        "name": "TA-taxii2",
+        "restRoot": "ta_taxii2",
+        "version": "1.0.0",
+        "displayName": "TAXII 2 Threat Intelligence Feeds",
+        "schemaVersion": "0.0.10",
+        "defaultView": "inputs",
+        "checkForUpdates": false,
+        "supportedThemes": [
+            "light",
+            "dark"
+        ],
+        "supportedPythonVersion": [
+            "3.9",
+            "3.13"
+        ]
+    }
+}

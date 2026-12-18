@@ -1,0 +1,190 @@
+<form version="1.1">
+  <label>TAXII 2 Overview</label>
+  <description>STIX objects collected by TA-taxii2. Event time is the STIX "modified" time of each object. Edit the `taxii2_index` macro to point at your intel index for faster searches.</description>
+  <fieldset submitButton="false" autoRun="true">
+    <input type="time" token="time" searchWhenChanged="true">
+      <label>Time range</label>
+      <default>
+        <earliest>-7d@d</earliest>
+        <latest>now</latest>
+      </default>
+    </input>
+    <input type="multiselect" token="feed_filter" searchWhenChanged="true">
+      <label>Feed</label>
+      <choice value="*">All</choice>
+      <default>*</default>
+      <initialValue>*</initialValue>
+      <fieldForLabel>name</fieldForLabel>
+      <fieldForValue>name</fieldForValue>
+      <search>
+        <query>| taxii2feeds | fields name | sort name</query>
+        <earliest>-1m</earliest>
+        <latest>now</latest>
+      </search>
+      <valuePrefix>threat_feed="</valuePrefix>
+      <valueSuffix>"</valueSuffix>
+      <delimiter> OR </delimiter>
+      <prefix>(</prefix>
+      <suffix>)</suffix>
+    </input>
+  </fieldset>
+
+  <!-- ==================================================== Key numbers -->
+  <row>
+    <panel>
+      <title>Objects ingested (last 24 hours)</title>
+      <single>
+        <search>
+          <query>index=_internal source=*ta_taxii2_taxii2_feed.log* action=poll
+| stats sum(objects) AS objects
+| fillnull value=0 objects</query>
+          <earliest>-24h</earliest>
+          <latest>now</latest>
+          <refresh>10m</refresh>
+          <refreshType>delay</refreshType>
+        </search>
+        <option name="numberPrecision">0</option>
+        <option name="underLabel">from poll summaries, all feeds</option>
+      </single>
+    </panel>
+    <panel>
+      <title>Distinct indicators (time range)</title>
+      <single>
+        <search>
+          <query>`taxii2_events` stix_type="indicator" $feed_filter$
+| stats dc(stix_id) AS indicators</query>
+          <earliest>$time.earliest$</earliest>
+          <latest>$time.latest$</latest>
+        </search>
+        <option name="numberPrecision">0</option>
+        <option name="underLabel">unique STIX indicator ids</option>
+      </single>
+    </panel>
+    <panel>
+      <title>Enabled feeds</title>
+      <single>
+        <search>
+          <query>| taxii2feeds
+| eval _disabled=lower(tostring(disabled))
+| stats count(eval(_disabled!="1" AND _disabled!="true")) AS enabled_feeds</query>
+          <earliest>-1m</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="numberPrecision">0</option>
+        <option name="underLabel">configured taxii2_feed inputs</option>
+      </single>
+    </panel>
+    <panel>
+      <title>Feeds reporting data (time range)</title>
+      <single>
+        <search>
+          <query>| tstats dc(source) AS feeds WHERE `taxii2_events`</query>
+          <earliest>$time.earliest$</earliest>
+          <latest>$time.latest$</latest>
+        </search>
+        <option name="numberPrecision">0</option>
+        <option name="underLabel">distinct taxii2:// sources</option>
+      </single>
+    </panel>
+  </row>
+
+  <!-- ===================================================== Over time -->
+  <row>
+    <panel>
+      <title>STIX objects over time by feed</title>
+      <chart>
+        <search>
+          <query>`taxii2_events` $feed_filter$
+| timechart count BY threat_feed</query>
+          <earliest>$time.earliest$</earliest>
+          <latest>$time.latest$</latest>
+        </search>
+        <option name="charting.chart">column</option>
+        <option name="charting.chart.stackMode">stacked</option>
+        <option name="charting.legend.placement">bottom</option>
+        <option name="charting.axisTitleX.visibility">collapsed</option>
+      </chart>
+    </panel>
+    <panel>
+      <title>STIX objects over time by type</title>
+      <chart>
+        <search>
+          <query>`taxii2_events` $feed_filter$
+| timechart count BY stix_type</query>
+          <earliest>$time.earliest$</earliest>
+          <latest>$time.latest$</latest>
+        </search>
+        <option name="charting.chart">column</option>
+        <option name="charting.chart.stackMode">stacked</option>
+        <option name="charting.legend.placement">bottom</option>
+        <option name="charting.axisTitleX.visibility">collapsed</option>
+      </chart>
+    </panel>
+  </row>
+
+  <!-- =================================================== Observables -->
+  <row>
+    <panel>
+      <title>Distinct observables by type</title>
+      <chart>
+        <search>
+          <query>`taxii2_events` stix_type="indicator" $feed_filter$
+| stats dc(threat_ip) AS ip dc(threat_domain) AS domain dc(threat_url) AS url dc(threat_file_hash) AS file_hash dc(threat_email) AS email dc(threat_file_name) AS file_name
+| transpose column_name=observable_type
+| rename "row 1" AS observables
+| sort - observables</query>
+          <earliest>$time.earliest$</earliest>
+          <latest>$time.latest$</latest>
+        </search>
+        <option name="charting.chart">bar</option>
+        <option name="charting.legend.placement">none</option>
+        <option name="charting.axisTitleX.visibility">collapsed</option>
+      </chart>
+    </panel>
+    <panel>
+      <title>Top observables (by number of indicators)</title>
+      <table>
+        <search>
+          <query>`taxii2_events` stix_type="indicator" $feed_filter$
+| dedup stix_id
+| eval observable=mvappend(mvmap(threat_ip, "ip|" . threat_ip), mvmap(threat_domain, "domain|" . threat_domain), mvmap(threat_url, "url|" . threat_url), mvmap(threat_file_hash, "file_hash|" . threat_file_hash), mvmap(threat_email, "email|" . threat_email), mvmap(threat_file_name, "file_name|" . threat_file_name))
+| where isnotnull(observable)
+| mvexpand observable
+| rex field=observable "^(?&lt;observable_type&gt;[^|]+)\|(?&lt;value&gt;.+)$"
+| stats dc(stix_id) AS indicators values(threat_feed) AS feeds BY observable_type value
+| sort 0 - indicators
+| head 20</query>
+          <earliest>$time.earliest$</earliest>
+          <latest>$time.latest$</latest>
+        </search>
+        <option name="count">20</option>
+        <option name="drilldown">none</option>
+        <option name="wrap">true</option>
+      </table>
+    </panel>
+  </row>
+
+  <!-- ============================================ Latest indicators -->
+  <row>
+    <panel>
+      <title>Latest indicators</title>
+      <table>
+        <search>
+          <query>`taxii2_events` stix_type="indicator" $feed_filter$
+| dedup stix_id
+| head 100
+| eval modified=strftime(_time, "%Y-%m-%d %H:%M:%S %Z")
+| table modified threat_feed threat_collection stix_name pattern valid_from valid_until weight confidence threat_category revoked stix_id</query>
+          <earliest>$time.earliest$</earliest>
+          <latest>$time.latest$</latest>
+        </search>
+        <option name="count">20</option>
+        <option name="drilldown">none</option>
+        <option name="wrap">true</option>
+        <format type="color" field="revoked">
+          <colorPalette type="map">{"true":#DC4E41}</colorPalette>
+        </format>
+      </table>
+    </panel>
+  </row>
+</form>
