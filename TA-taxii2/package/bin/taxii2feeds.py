@@ -23,6 +23,7 @@ import time
 
 from splunklib.searchcommands import Configuration, GeneratingCommand, Option, dispatch
 
+from taxii2_common.client import redact_url
 from taxii2_common.diagnostics import CommandSupport, compute_health, to_bool, to_float, to_int
 
 # Feed stanza fields, in output order.
@@ -44,6 +45,9 @@ STATE_OUTPUT = (
     ("pages_last_run", "pages_last_run"),
     ("duration_ms_last_run", "duration_ms_last_run"),
 )
+
+# URL fields shown redacted (user-info and credential-like query values).
+_URL_FIELDS = ("url", "api_root", "resolved_api_root")
 
 # Numeric state fields (output as numbers, "" when unknown).
 _INT_STATE = ("objects_last_run", "objects_total", "pages_last_run", "duration_ms_last_run")
@@ -83,6 +87,9 @@ def feed_row(feed, state, now):
         if source in _INT_STATE:
             value = to_int(value, None)
         row[target] = _blank(value)
+    for field in _URL_FIELDS:
+        if row[field]:
+            row[field] = redact_url(str(row[field]))
     return dict((field, row[field]) for field in OUTPUT_FIELDS)
 
 
@@ -110,7 +117,7 @@ class Taxii2FeedsCommand(CommandSupport, GeneratingCommand):
         require=False)
 
     def _rows(self):
-        from taxii2_common import checkpoint, config  # lazy: needs Splunk libraries
+        from taxii2_common import config  # lazy: needs Splunk libraries
 
         wanted = (self.feed_name or "").strip()
         if wanted:
@@ -120,7 +127,7 @@ class Taxii2FeedsCommand(CommandSupport, GeneratingCommand):
 
         states = {}
         try:
-            store = checkpoint.FeedCheckpoint(service=self.service)
+            store = self.checkpoint_store()
             for state in store.all():
                 if state.get("feed"):
                     states[state["feed"]] = state

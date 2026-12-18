@@ -11,7 +11,7 @@ import pytest
 from mock_taxii_server import INDICATORS_ID, MockTaxiiServer
 from taxii2_common import SOURCETYPE, stix
 from taxii2_common.checkpoint import NEXT_TOKEN_ADDED_AFTER, MemoryCheckpoint
-from taxii2_common.client import ObjectPage, TaxiiClient, TaxiiError
+from taxii2_common.client import ObjectPage, TaxiiClient, TaxiiError, step_back
 from taxii2_common.feed_runner import FeedRunner, kv, record_failure
 
 # All mock objects are added on 2024-01-01 between 00:00 and 00:24 (UTC).
@@ -100,8 +100,11 @@ def test_first_run_ingests_everything_within_lookback(server):
     assert state["last_error"] is None and state["last_hint"] is None
     # Checkpoint persisted after every page plus the final save.
     assert len(cp.saves) == 4
+    # While the query is unfinished the mark stays 1 ms before the last
+    # page's date added (added_after is exclusive); the end commits it.
     assert [s["added_after"] for s in cp.saves[:3]] == [
-        server.date_added[9], server.date_added[19], server.date_added[24]]
+        step_back(server.date_added[9]), step_back(server.date_added[19]),
+        server.date_added[24]]
     assert cp.get("feed1") == state
 
 
@@ -230,7 +233,7 @@ def test_partial_21_stores_and_resumes_next_token():
         token = state["next_token"]
         query_after = state[NEXT_TOKEN_ADDED_AFTER]
         assert query_after == "2023-12-11T00:00:00.000Z"  # NOW - 30 days
-        assert state["added_after"] == srv.date_added[9]
+        assert state["added_after"] == step_back(srv.date_added[9])
 
         srv.clear_requests()
         state, writer, _ = run_once(srv, cp, now=NOW + 1, max_objects_per_run="10")
@@ -405,10 +408,10 @@ def test_writer_failure_keeps_last_completed_page(server):
                         logging.getLogger("test"), now=lambda: NOW)
     state = runner.run()
     assert state["last_status"] == "error"
-    assert "broken pipe" in state["last_error"]
+    assert state["last_error"] == "Unexpected error (OSError)"
     # Page 1 (10 objects) completed and was checkpointed; page 2 was not.
-    assert state["added_after"] == server.date_added[9]
-    assert cp.get("feed1")["added_after"] == server.date_added[9]
+    assert state["added_after"] == step_back(server.date_added[9])
+    assert cp.get("feed1")["added_after"] == step_back(server.date_added[9])
 
 
 def test_checkpoint_read_failure_does_not_poll(server):
@@ -419,7 +422,7 @@ def test_checkpoint_read_failure_does_not_poll(server):
     cp = Broken()
     state, writer, _ = run_once(server, cp)
     assert state["last_status"] == "error"
-    assert "KV store" in state["last_error"]
+    assert "RuntimeError" in state["last_error"]
     assert writer.events == [] and server.requests == []
     assert cp.saves == []
 
@@ -429,7 +432,7 @@ def test_checkpoint_save_failure_is_reported(server):
     cp.fail_on_save = RuntimeError("KV store down")
     state, writer, _ = run_once(server, cp)
     assert state["last_status"] == "error"
-    assert "KV store down" in state["last_error"]
+    assert "RuntimeError" in state["last_error"]
     # Stopped after the first page because it could not be checkpointed.
     assert len(writer.events) == 10
 
@@ -623,3 +626,232 @@ def test_helper_validate_input(helper):
     msg = str(info.value)
     assert "https://" in msg and "Collection" in msg and "Page size" in msg
     assert "Weight" in msg and "Object types" in msg
+
+
+# ---------------------------------------------------------------------------
+# Cursor correctness: objects sharing one date added, servers without dates,
+# resume positions and concurrent resets
+# ---------------------------------------------------------------------------
+
+def _poll_until_done(srv, cp, runs=6, **overrides):
+    seen = []
+    statuses = []
+    for i in range(runs):
+        state, writer, _ = run_once(srv, cp, now=NOW + i, **overrides)
+        seen.extend(writer.ids)
+        statuses.append(state["last_status"])
+    return seen, statuses, state
+
+
+def test_20_cap_resumes_at_range_offset_when_dates_are_shared():
+    # Bulk import: all 25 objects share one date added; 2.0 has no token.
+    with MockTaxiiServer(version="2.0", num_objects=25, max_page_size=10,
+                         date_step_seconds=0) as srv:
+        cp = MemoryCheckpoint()
+        state, writer, _ = run_once(srv, cp, max_objects_per_run="10")
+        assert state["last_status"] == "partial"
+        assert state["range_offset"] == 10
+        assert state["range_added_after"] == "2023-12-11T00:00:00.000Z"
+        # The mark does not move past the shared date while unfinished.
+        assert state["added_after"] == step_back(srv.date_added[0])
+        seen = list(writer.ids)
+        more, statuses, state = _poll_until_done(srv, cp, runs=4, max_objects_per_run="10")
+        seen.extend(more)
+        assert sorted(seen) == sorted(o["id"] for o in srv.objects)
+        assert len(seen) == 25  # nothing lost, nothing twice
+        assert statuses[:2] == ["partial", "success"]
+        assert state["added_after"] == srv.date_added[0]
+        assert state.get("range_offset") is None
+        # Resumed with the same query and the stored offset.
+        objreqs = [r for r in srv.requests if r["path"].endswith("/objects/")]
+        assert objreqs[1]["query"]["added_after"] == "2023-12-11T00:00:00.000Z"
+        assert objreqs[1]["headers"]["range"] == "items 10-19"
+
+
+def test_20_error_mid_pagination_resumes_without_loss():
+    with MockTaxiiServer(version="2.0", num_objects=25, max_page_size=10,
+                         date_step_seconds=0) as srv:
+        cp = MemoryCheckpoint()
+        client = make_client()
+        # Page 1 succeeds, page 2 fails with a 500.
+        srv.fail_next(500, 1, path_contains="/objects/")
+        state, writer, _ = run_once(srv, cp, client=client)
+        assert state["last_status"] == "error" and writer.ids == []
+        state, writer, _ = run_once(srv, cp, now=NOW + 1)
+        assert len(writer.ids) == 25
+
+    with MockTaxiiServer(version="2.0", num_objects=25, max_page_size=10,
+                         date_step_seconds=0) as srv:
+        cp = MemoryCheckpoint()
+        calls = {"n": 0}
+
+        class FailSecondPage(Collector):
+            def __call__(self, event):
+                calls["n"] += 1
+                if calls["n"] == 11:
+                    raise IOError("disk")
+                Collector.__call__(self, event)
+
+        writer = FailSecondPage()
+        runner = FeedRunner("feed1", make_feed(srv), make_client(), cp, writer,
+                            logging.getLogger("t"), now=lambda: NOW)
+        state = runner.run()
+        assert state["last_status"] == "error"
+        assert state["range_offset"] == 10
+        first = list(writer.ids)
+        state, writer2, _ = run_once(srv, cp, now=NOW + 1)
+        assert state["last_status"] == "success"
+        assert sorted(first + writer2.ids) == sorted(o["id"] for o in srv.objects)
+
+
+def test_21_without_next_does_not_lose_objects_sharing_a_date():
+    import datetime
+    from mock_taxii_server import _DEFAULT_BASE
+    with MockTaxiiServer(version="2.1", num_objects=0, max_page_size=7,
+                         omit_next=True) as srv:
+        for g in range(5):  # 5 groups of 5 objects sharing one date added
+            srv.add_objects(srv._generate(5), start=_DEFAULT_BASE + datetime.timedelta(minutes=g),
+                            step=datetime.timedelta(0))
+        cp = MemoryCheckpoint()
+        seen, statuses, state = _poll_until_done(srv, cp, runs=6, page_size="7",
+                                                 max_objects_per_run="7")
+        assert sorted(seen) == sorted(o["id"] for o in srv.objects)
+        assert len(seen) == 25  # boundary duplicates dropped (boundary_keys)
+        assert statuses[-1] == "success"
+        assert state["added_after"] == srv.date_added[-1]
+
+
+def test_21_rejected_token_falls_back_inclusively():
+    with MockTaxiiServer(version="2.1", num_objects=25, max_page_size=10,
+                         date_step_seconds=0) as srv:
+        cp = MemoryCheckpoint()
+        state, writer, _ = run_once(srv, cp, max_objects_per_run="10")
+        assert state["last_status"] == "partial"
+        first = list(writer.ids)
+        cp.docs["feed1"]["next_token"] = "expired-token"
+        state, writer, _ = run_once(srv, cp, now=NOW + 1)
+        # At-least-once: the fallback re-reads the shared date, nothing is lost.
+        assert set(first + writer.ids) == set(o["id"] for o in srv.objects)
+        assert state["last_status"] == "success"
+
+
+def test_no_date_information_does_not_reingest_forever(caplog):
+    # Server sends no X-TAXII-Date-Added-* headers and objects carry no
+    # date_added; 'modified' (2019) is long before the objects were added.
+    import datetime
+    old = {"type": "indicator", "spec_version": "2.1", "created": "2019-01-01T00:00:00.000Z",
+           "modified": "2019-01-01T00:00:00.000Z", "pattern_type": "stix",
+           "pattern": "[ipv4-addr:value = '10.0.0.{0}']", "valid_from": "2019-01-01T00:00:00Z"}
+    for version in ("2.1", "2.0"):
+        with MockTaxiiServer(version=version, num_objects=0, omit_date_headers=True) as srv:
+            now = stix.parse_timestamp("2024-01-10T00:00:00Z")
+            srv.add_objects([dict(old, id="indicator--0000000{0}-0000-4000-8000-000000000000"
+                                  .format(i), pattern=old["pattern"].format(i))
+                             for i in range(3)],
+                            start=datetime.datetime(2024, 1, 5, tzinfo=datetime.timezone.utc))
+            cp = MemoryCheckpoint()
+            with caplog.at_level(logging.WARNING):
+                state, writer, _ = run_once(srv, cp, now=now)
+            assert len(writer.ids) == 3
+            # Advanced to the request time (server Date header), not 'modified'.
+            assert stix.parse_timestamp(state["added_after"]) > stix.parse_timestamp(
+                "2024-01-05T00:00:00Z")
+            assert "X-TAXII-Date-Added-Last" in caplog.text
+            for i in range(2):
+                state, writer, _ = run_once(srv, cp, now=now + 3600 * (i + 1))
+                assert writer.ids == []
+
+
+def test_modified_in_the_future_does_not_skip_later_objects():
+    import datetime
+    with MockTaxiiServer(version="2.1", num_objects=3, omit_date_headers=True) as srv:
+        cp = MemoryCheckpoint()
+        future = {"type": "indicator", "spec_version": "2.1",
+                  "id": "indicator--99999999-0000-4000-8000-000000000000",
+                  "created": "2099-01-01T00:00:00Z", "modified": "2099-01-01T00:00:00Z",
+                  "pattern": "[ipv4-addr:value = '10.9.9.9']", "pattern_type": "stix",
+                  "valid_from": "2099-01-01T00:00:00Z"}
+        srv.add_objects([future])
+        state, writer, _ = run_once(srv, cp, initial_lookback="0")
+        assert len(writer.ids) == 4
+        assert not state["added_after"].startswith("2099")
+        later = dict(future, id="indicator--88888888-0000-4000-8000-000000000000")
+        srv.add_objects([later], start=datetime.datetime.now(datetime.timezone.utc) +
+                        datetime.timedelta(seconds=5))
+        state, writer, _ = run_once(srv, cp, now=NOW + 1, initial_lookback="0")
+        assert later["id"] in writer.ids
+
+
+def test_changed_object_types_discard_resume_token(caplog):
+    with MockTaxiiServer(version="2.1", num_objects=25, max_page_size=10,
+                         other_types=True) as srv:
+        cp = MemoryCheckpoint()
+        state, _, _ = run_once(srv, cp, max_objects_per_run="10", object_types="indicator")
+        assert state["next_token"] and state["resume_types"] == "indicator"
+        srv.clear_requests()
+        with caplog.at_level(logging.INFO):
+            state, writer, _ = run_once(srv, cp, now=NOW + 1, object_types="indicator,malware")
+        assert "reason=filters_changed" in caplog.text
+        objreqs = [r for r in srv.requests if r["path"].endswith("/objects/")]
+        assert "next" not in objreqs[0]["query"]
+        assert objreqs[0]["query"]["match[type]"] == "indicator,malware"
+        assert state["last_status"] == "success"
+
+
+def test_reset_during_a_poll_is_not_overwritten(caplog):
+    with MockTaxiiServer(version="2.1", num_objects=25, max_page_size=10) as srv:
+        cp = MemoryCheckpoint({"feed1": {"added_after": "2023-12-20T00:00:00.000Z",
+                                         "last_run": 1.0}})
+        calls = {"n": 0}
+
+        def writer(event):
+            calls["n"] += 1
+            if calls["n"] == 12:
+                # | taxii2reset feed=feed1 added_after=... while page 2 is written
+                cp.docs["feed1"] = {"feed": "feed1", "added_after": "2020-01-01T00:00:00.000Z",
+                                    "reset_generation": "12345.6"}
+
+        runner = FeedRunner("feed1", make_feed(srv), make_client(), cp, writer,
+                            logging.getLogger("t"), now=lambda: NOW)
+        with caplog.at_level(logging.WARNING):
+            runner.run()
+        assert cp.docs["feed1"]["added_after"] == "2020-01-01T00:00:00.000Z"
+        assert "reason=checkpoint_reset" in caplog.text
+        # The next poll starts from the reset and keeps its generation.
+        state, _, _ = run_once(srv, cp, now=NOW + 1)
+        assert state["reset_generation"] == "12345.6"
+        assert state["last_status"] == "success"
+
+        # A deleted checkpoint is not recreated by a running poll either.
+        cp2 = MemoryCheckpoint({"feed1": {"added_after": "2023-12-20T00:00:00.000Z"}})
+
+        def deleting_writer(event):
+            cp2.docs.pop("feed1", None)
+
+        FeedRunner("feed1", make_feed(srv), make_client(), cp2, deleting_writer,
+                   logging.getLogger("t"), now=lambda: NOW).run()
+        assert "feed1" not in cp2.docs
+
+
+def test_unexpected_exception_text_is_never_stored():
+    secret = "SuperSecretToken"
+
+    class Boom(FakeClient):
+        def iter_object_pages(self, *a, **kw):
+            raise ValueError("Invalid header value b'Bearer {0}\\n'".format(secret))
+            yield  # pragma: no cover
+
+    cp = MemoryCheckpoint()
+    runner = FeedRunner("f", {"url": "https://t.example/", "collection": "c1"},
+                        Boom([]), cp, Collector(), logging.getLogger("t"), now=lambda: NOW)
+    state = runner.run()
+    assert state["last_error"] == "Unexpected error (ValueError)"
+    assert secret not in json.dumps(cp.docs)
+
+
+def test_newer_ignores_unparseable_values():
+    from taxii2_common.feed_runner import _newer
+    assert _newer("2024-01-01T00:00:00Z", "zzz") == "2024-01-01T00:00:00Z"
+    assert _newer("2024-01-01T00:00:00Z", "2024-01-01T00:00:00.500Z") == \
+        "2024-01-01T00:00:00.500Z"
+    assert _newer(None, "2024-01-01T00:00:00Z") == "2024-01-01T00:00:00Z"

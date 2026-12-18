@@ -14,14 +14,23 @@ Algorithm (docs/DESIGN.md, "feed_runner.py"):
    feed was edited) the high-water mark and resume token are reset.
 3. ``added_after`` = stored high-water mark, else ``now - initial_lookback``
    days (or no filter when the lookback is 0).
-4. Iterate pages (resuming a TAXII 2.1 ``next`` token when one was stored);
-   enrich and write each object (bundles are unwrapped).
-5. Persist the checkpoint after every page.
+4. Iterate pages, resuming an interrupted pagination where one was stored
+   (TAXII 2.1 ``next`` token, TAXII 2.0 ``Range`` offset - both only
+   together with the query's ``added_after`` and object types); enrich and
+   write each object (bundles are unwrapped).
+5. Persist the checkpoint after every page.  While a query is not paged to
+   the end, the high-water mark is only moved to 1 ms *before* the last
+   page's ``X-TAXII-Date-Added-Last`` (``added_after`` is exclusive and
+   unread objects may share that date); the full date is committed when the
+   query ends.  Servers that report no date added at all: the mark moves to
+   the request time (server ``Date`` header) of a completed run.
 6. Stop at the end of the collection or when ``max_objects_per_run`` is
    reached (status ``partial`` when more data remains).
 7. Errors set ``last_status=error`` with the message and hint; the stored
    high-water mark is kept so nothing is skipped.
-8. Always log one ``action=poll`` summary line of key=value pairs.
+8. A checkpoint reset (``| taxii2reset``) made while the poll runs is
+   detected before each save; the poll then stops without overwriting it.
+9. Always log one ``action=poll`` summary line of key=value pairs.
 """
 
 import json
@@ -36,8 +45,10 @@ except ImportError:  # pragma: no cover
 from . import SOURCETYPE
 from . import config as _config
 from . import stix
-from .checkpoint import NEXT_TOKEN_ADDED_AFTER
-from .client import TaxiiError, ensure_trailing_slash, redact_url
+from .checkpoint import (BOUNDARY_KEYS, MAX_BOUNDARY_KEYS, NEXT_TOKEN_ADDED_AFTER,
+                         RANGE_ADDED_AFTER, RANGE_OFFSET, RESET_GENERATION, RESUME_FIELDS,
+                         RESUME_TYPES)
+from .client import TaxiiError, ensure_trailing_slash, object_key, redact_url, step_back
 
 __all__ = ["FeedRunner", "record_failure", "kv", "STATUS_SUCCESS", "STATUS_PARTIAL",
            "STATUS_ERROR"]
@@ -55,6 +66,10 @@ MAX_PAGES_PER_RUN = 100000
 _TOKEN_REJECTED_STATUSES = (400, 404, 410, 416, 422)
 
 _JSON_SEPARATORS = (",", ":")
+
+# When the server reports no date added and sends no Date header, the local
+# clock (minus this margin, for clock skew) is used as the high-water mark.
+LOCAL_CLOCK_MARGIN = 300
 
 
 # ---------------------------------------------------------------------------
@@ -95,13 +110,24 @@ def _newer(current, candidate):
     when ``candidate`` is unusable)."""
     if not candidate:
         return current
+    b = stix.parse_timestamp(candidate)
+    if b is None:
+        return current
     if not current:
         return candidate
     a = stix.parse_timestamp(current)
-    b = stix.parse_timestamp(candidate)
-    if a is not None and b is not None:
-        return candidate if b > a else current
-    return candidate if str(candidate) > str(current) else current
+    if a is None:
+        return candidate
+    return candidate if b > a else current
+
+
+def _types_key(types):
+    """Normalised ``match[type]`` filter (sorted, lower case) for comparisons."""
+    if not types:
+        return ""
+    if isinstance(types, str):
+        types = types.split(",")
+    return ",".join(sorted(set(str(t).strip().lower() for t in types if str(t).strip())))
 
 
 def _url_host(url):
@@ -128,6 +154,10 @@ def _int(value, default=0):
 
 class _CapReached(Exception):
     """Internal: stop paging because max_objects_per_run was reached."""
+
+
+class _CheckpointReset(Exception):
+    """Internal: the checkpoint was reset (``| taxii2reset``) during the run."""
 
 
 class FeedRunner(object):
@@ -169,6 +199,12 @@ class FeedRunner(object):
         self.index = self.meta.get("index")
         self._query_after = None
         self._collection_ref = None  # resolved collection id (for log lines)
+        # Checkpoint as loaded at the start of the run (reset detection).
+        self._loaded_exists = False
+        self._generation = None
+        # Object versions already indexed at the boundary of a date-resumed
+        # pagination (see checkpoint.BOUNDARY_KEYS).
+        self._skip_keys = frozenset()
 
     # ------------------------------------------------------------ helpers
 
@@ -178,7 +214,20 @@ class FeedRunner(object):
             return stix.format_timestamp(now - lookback * 86400)
         return None
 
+    def _remember_loaded(self, previous):
+        self._loaded_exists = bool(previous)
+        self._generation = (previous or {}).get(RESET_GENERATION)
+
     def _save(self, state):
+        """Save ``state`` unless the checkpoint was reset since it was loaded.
+
+        ``| taxii2reset`` deletes the document or writes a new
+        ``reset_generation``; saving the in-memory state would undo it.
+        """
+        current = self.checkpoint.get(self.feed_name) or {}
+        if (self._loaded_exists and not current) or \
+                str(current.get(RESET_GENERATION)) != str(self._generation):
+            raise _CheckpointReset()
         self.checkpoint.save(self.feed_name, state)
 
     def _write_object(self, obj, enrich_meta):
@@ -201,13 +250,21 @@ class FeedRunner(object):
         })
         return 1
 
-    def _iter_pages(self, api_root, collection_id, query_after, next_token, high_water):
-        """Yield pages, retrying once without a stale resume token."""
+    def _iter_pages(self, api_root, collection_id, query_after, next_token, high_water,
+                    start_offset=0):
+        """Yield pages, retrying once without a stale resume token.
+
+        ``high_water`` (the fallback query) is an inclusive cursor: the
+        runner only stores a date 1 ms before the last page's date added
+        while a pagination is unfinished.
+        """
         kwargs = dict(types=self.meta.get("object_types") or None,
                       page_size=self._page_size())
         # added_after of the query currently being paged (a 2.1 ``next``
-        # token is only valid together with it).
+        # token / 2.0 offset is only valid together with it).
         self._query_after = query_after
+        if start_offset:
+            kwargs["start_offset"] = start_offset
         pages = self.client.iter_object_pages(api_root, collection_id,
                                               added_after=query_after,
                                               next_token=next_token, **kwargs)
@@ -261,6 +318,7 @@ class FeedRunner(object):
             # do not poll at all.
             state = {"feed": self.feed_name, "last_run": start}
             return self._finish_error(state, exc, start, save=False)
+        self._remember_loaded(previous)
 
         state = dict(previous)
         state.update({
@@ -290,36 +348,61 @@ class FeedRunner(object):
 
             # 2. The feed was edited to point at another API root/collection:
             #    the old high-water mark and token are meaningless there.
+            # Stored / indexed in redacted form: the checkpoint is readable by
+            # every role and an API root URL may carry a token parameter.
+            safe_root = redact_url(api_root)
             old_root = previous.get("api_root")
             old_coll = previous.get("collection_id")
-            if (old_root and not _same_url(old_root, api_root)) or \
+            if (old_root and not _same_url(old_root, safe_root)) or \
                     (old_coll and old_coll != collection_id):
                 self.logger.info("%s", kv(
                     feed=self.feed_name, action="reset_checkpoint",
                     reason="api_root_or_collection_changed",
                     old_api_root=redact_url(old_root) if old_root else None,
-                    api_root=redact_url(api_root), old_collection=old_coll,
+                    api_root=safe_root, old_collection=old_coll,
                     collection=collection_id))
-                for key in ("added_after", "next_token", NEXT_TOKEN_ADDED_AFTER):
+                for key in ("added_after",) + RESUME_FIELDS:
                     state[key] = None
-            state["api_root"] = api_root
+            state["api_root"] = safe_root
             state["collection_id"] = collection_id
 
             # 3. Starting point.
             high_water = state.get("added_after") or self._initial_added_after(start)
+            types_key = _types_key(self.meta.get("object_types"))
             next_token = state.get("next_token") or None
+            range_offset = _int(state.get(RANGE_OFFSET), 0)
+            version = getattr(self.client, "version", None)
+            discard = None
+            if (next_token or range_offset) and \
+                    (state.get(RESUME_TYPES) or "") != types_key:
+                # The resume position belongs to a query with other
+                # match[type] filters: replaying it would be undefined.
+                discard = "filters_changed"
+            elif next_token and version == "2.0" or range_offset and version == "2.1":
+                discard = "taxii_version_changed"
+            if discard:
+                self.logger.info("%s", kv(feed=self.feed_name, action="resume",
+                                          status="token_discarded", reason=discard,
+                                          added_after=high_water))
+                next_token = None
+                range_offset = 0
             if next_token:
                 query_after = state.get(NEXT_TOKEN_ADDED_AFTER, high_water)
                 self.logger.info("%s", kv(feed=self.feed_name, action="resume",
                                           added_after=query_after))
+            elif range_offset:
+                query_after = state.get(RANGE_ADDED_AFTER, high_water)
+                self.logger.info("%s", kv(feed=self.feed_name, action="resume",
+                                          added_after=query_after, offset=range_offset))
             else:
                 query_after = high_water
+                self._skip_keys = frozenset(state.get(BOUNDARY_KEYS) or [])
 
             enrich_meta = {
                 "feed": self.feed_name,
                 "collection_id": collection_id,
                 "collection_title": collection.get("title"),
-                "api_root": api_root,
+                "api_root": safe_root,
                 "taxii_version": self.client.version,
                 "weight": self.meta.get("weight"),
                 "threat_category": self.meta.get("threat_category"),
@@ -328,26 +411,41 @@ class FeedRunner(object):
 
             # 4./5./6. Page loop with per-page checkpoint.
             pages = self._iter_pages(api_root, collection_id, query_after, next_token,
-                                     high_water)
+                                     high_water, start_offset=range_offset)
+            newest = None        # latest server date added seen in this run
+            undated = False      # objects arrived without any date added
+            anchor = None        # request time of the run's first page
+            last_page = None
             try:
                 for page in pages:
                     self.pages += 1
+                    last_page = page
+                    if anchor is None:
+                        anchor = getattr(page, "server_date", None) or \
+                            stix.format_timestamp(start - LOCAL_CLOCK_MARGIN)
                     enrich_meta["taxii_version"] = self.client.version
                     for obj in page.objects or []:
+                        if self._skip_keys and object_key(obj) in self._skip_keys:
+                            continue  # indexed by the previous (interrupted) run
                         self.objects_written += self._write_object(obj, enrich_meta)
 
                     # Only a date reported by the server moves the stored
                     # high-water mark (an empty first poll keeps none, so
                     # the lookback window is recomputed next time).
                     if page.date_added_last:
-                        high_water = _newer(high_water, page.date_added_last)
-                        state["added_after"] = high_water
-                    if page.more and page.next_token:
-                        state["next_token"] = page.next_token
-                        state[NEXT_TOKEN_ADDED_AFTER] = self._query_after
+                        newest = _newer(newest, page.date_added_last)
+                    elif page.objects:
+                        undated = True
+                    if page.more:
+                        # Unfinished query: objects not read yet may share
+                        # the last date added, so only move to just before it.
+                        if page.date_added_last:
+                            state["added_after"] = _newer(
+                                state.get("added_after") or high_water,
+                                step_back(page.date_added_last))
+                        self._store_resume(state, page, types_key)
                     else:
-                        state["next_token"] = None
-                        state[NEXT_TOKEN_ADDED_AFTER] = None
+                        self._commit(state, newest, high_water)
                     state["taxii_version"] = self.client.version
                     state["objects_last_run"] = self.objects_written
                     state["pages_last_run"] = self.pages
@@ -356,7 +454,7 @@ class FeedRunner(object):
                     self.logger.debug("%s", kv(
                         feed=self.feed_name, action="page", page=self.pages,
                         objects=len(page.objects or []), more=bool(page.more),
-                        added_after=high_water, elapsed_ms=page.elapsed_ms))
+                        added_after=state.get("added_after"), elapsed_ms=page.elapsed_ms))
 
                     if cap and self.objects_written >= cap:
                         if page.more:
@@ -368,10 +466,32 @@ class FeedRunner(object):
                             pages=self.pages))
                         status = STATUS_PARTIAL if page.more else STATUS_SUCCESS
                         break
+                else:
+                    if last_page is not None and last_page.more:
+                        # The client stopped paging although the server said
+                        # more (see the client's warning): resume next time.
+                        status = STATUS_PARTIAL
             finally:
                 close = getattr(pages, "close", None)
                 if close is not None:
                     close()
+            if last_page is None or not last_page.more:
+                # The query was read to the end.
+                for key in RESUME_FIELDS:
+                    state[key] = None
+                if newest is None and undated:
+                    # The server reports no date added at all (no
+                    # X-TAXII-Date-Added-Last header, no date_added in the
+                    # objects): advance by request time instead.
+                    self.logger.warning("%s", kv(
+                        feed=self.feed_name, action="high_water_mark", added_after=anchor,
+                        message="server sends no X-TAXII-Date-Added-Last header; the next "
+                                "poll starts at the request time of this one (small overlap "
+                                "possible)"))
+                    state["added_after"] = _newer(state.get("added_after") or high_water,
+                                                  anchor)
+        except _CheckpointReset:
+            return self._abort_reset(state, start)
         except Exception as exc:  # noqa: BLE001 - one feed must never crash the input
             return self._finish_error(state, exc, start)
 
@@ -388,6 +508,8 @@ class FeedRunner(object):
         state["duration_ms_last_run"] = int(round((end - start) * 1000))
         try:
             self._save(state)
+        except _CheckpointReset:
+            return self._abort_reset(state, start)
         except Exception as exc:  # noqa: BLE001
             return self._finish_error(state, exc, start, save=False)
         self.state = state
@@ -398,6 +520,46 @@ class FeedRunner(object):
             taxii_version=state.get("taxii_version"), collection=state.get("collection_id")))
         return state
 
+    def _store_resume(self, state, page, types_key):
+        """Remember where an unfinished pagination continues."""
+        previous_keys = state.get(BOUNDARY_KEYS)
+        for key in RESUME_FIELDS:
+            state[key] = None
+        if page.next_token:
+            state["next_token"] = page.next_token
+            state[NEXT_TOKEN_ADDED_AFTER] = self._query_after
+        elif getattr(page, "next_offset", None):
+            state[RANGE_OFFSET] = page.next_offset
+            state[RANGE_ADDED_AFTER] = self._query_after
+        else:
+            # 2.1 without a next token: the stepped-back added_after is
+            # the (inclusive) resume position; remember the objects of the
+            # last page to drop them when they are returned again.
+            keys = [k for k in (object_key(o) for o in page.objects or []) if k]
+            if not keys and previous_keys:
+                keys = list(previous_keys)
+            state[BOUNDARY_KEYS] = keys[-MAX_BOUNDARY_KEYS:] or None
+            return
+        state[RESUME_TYPES] = types_key
+
+    def _commit(self, state, newest, high_water):
+        """The query was read to the end: commit its latest date added."""
+        if newest:
+            state["added_after"] = _newer(state.get("added_after") or high_water, newest)
+        for key in RESUME_FIELDS:
+            state[key] = None
+
+    def _abort_reset(self, state, start):
+        """The checkpoint was reset during the run: stop without saving."""
+        self.state = state
+        self.logger.warning("%s", kv(
+            feed=self.feed_name, action="abort", reason="checkpoint_reset",
+            objects=self.objects_written, pages=self.pages,
+            duration_ms=int(round((self.now() - start) * 1000)),
+            message="the checkpoint was reset while this poll was running; the poll "
+                    "stopped without saving and the next one starts from the reset"))
+        return state
+
     def _finish_error(self, state, exc, start, save=True):
         """Record an error in ``state``, persist it and log the summary."""
         end = self.now()
@@ -406,7 +568,13 @@ class FeedRunner(object):
             hint = exc.hint
             http_status = exc.status
         else:
-            message = "{0}: {1}".format(exc.__class__.__name__, exc)
+            # Only the class name: an unexpected exception's text may contain
+            # secrets (e.g. http.client echoes invalid header values) and the
+            # checkpoint is readable by every role.
+            message = "Unexpected error ({0})".format(exc.__class__.__name__)
+            status = getattr(exc, "status", None)
+            if isinstance(status, int):
+                message += " HTTP {0}".format(status)
             hint = "Unexpected error; see ta_taxii2_taxii2_feed.log (DEBUG level shows " \
                    "the traceback) and run | taxii2test feed={0}".format(self.feed_name)
             http_status = getattr(exc, "status", None)
@@ -428,10 +596,12 @@ class FeedRunner(object):
         if save:
             try:
                 self._save(state)
+            except _CheckpointReset:
+                return self._abort_reset(state, start)
             except Exception as save_exc:  # noqa: BLE001
                 self.logger.error("%s error=%s", kv(
                     feed=self.feed_name, action="checkpoint_save", status="error"),
-                    _quoted("{0}: {1}".format(save_exc.__class__.__name__, save_exc)))
+                    _quoted(save_exc.__class__.__name__))
         self.state = state
         self.logger.error("%s http_status=%s error=%s hint=%s", kv(
             feed=self.feed_name, action="poll", status=STATUS_ERROR,
@@ -460,6 +630,7 @@ def record_failure(feed_name, feed, checkpoint, logger, exc, now=time.time):
     except Exception:  # noqa: BLE001
         state = {}
         save = False
+    runner._remember_loaded(state)
     state.update({"feed": feed_name, "last_run": start})
     try:
         return runner._finish_error(state, exc, start, save=save)

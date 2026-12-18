@@ -51,7 +51,15 @@ or use a released `TA-taxii2-<version>.tar.gz`, then:
    ```
 
 **Classic Experience** — submit the package to Splunk Cloud vetting / support; the
-inputs then run on the Inputs Data Manager (IDM).
+inputs then run on the Inputs Data Manager (IDM). Feed discovery and the feed
+checkpoints are local to the instance that runs the inputs, so on Classic the
+feed-based troubleshooting features — `| taxii2feeds`, `feed=` with
+`| taxii2test` / `| taxii2discover` / `| taxii2collections` / `| taxii2fetch`,
+`| taxii2reset` and both dashboards' feed lists and health panels — only work when
+you search **on the IDM**. On a search head that does not run the inputs they find
+no feeds ("Feed not found") and cannot reset the IDM's checkpoints. The ad hoc
+`url=` diagnostics work on any instance. Victoria Experience runs inputs and
+searches on the same search head, so everything works there.
 
 **Network** — the Splunk Cloud instance that runs the inputs must be able to reach
 the TAXII server on HTTPS (443 or the server's port). For outbound restrictions use
@@ -62,10 +70,14 @@ an HTTP proxy ([§4](#4-proxy-and-logging)).
 `taxii2_index` search macro (*Settings → Advanced search → Search macros*) so the
 dashboards find your data.
 
-**Permissions** — configuring credentials, running `| taxii2test`,
-`| taxii2discover`, `| taxii2collections`, `| taxii2fetch` and `| taxii2reset` need
-the `list_storage_passwords` capability (`sc_admin` / `admin` have it), because those
-commands decrypt credentials.
+**Permissions** — configuring credentials needs the `list_storage_passwords`
+capability. `| taxii2test`, `| taxii2discover`, `| taxii2collections`,
+`| taxii2fetch` and `| taxii2reset` are restricted to `admin` / `sc_admin` in
+`metadata/default.meta` **and** refuse to run (before any network access) unless the
+calling user holds `list_storage_passwords` — also in `url=` mode without
+`account=`, because they make the search head connect to the host you name. They are
+flagged `is_risky`, so Splunk Web warns before running them from a link someone else
+built. `| taxii2feeds` (no secrets) is available to every role.
 
 On-premises Splunk Enterprise: install the same package with
 *Apps → Install app from file* or `splunk install app TA-taxii2-1.0.0.tar.gz`.
@@ -97,17 +109,17 @@ Encrypted fields are stored under the realm
 |---|---|---|
 | Name | | Unique feed name. Events get `source=taxii2://<name>`; it is also the checkpoint key. |
 | Description | | Free text. |
-| TAXII URL | | `https://` **Discovery URL** (e.g. `https://taxii.example.com/taxii2/`) **or** **API Root URL** (e.g. `https://taxii.example.com/api1/`). Auto-detected. |
-| API root | blank | Only for discovery URLs: API root URL or title. Blank = server `default`, else the first listed. |
+| TAXII URL | | `https://` **Discovery URL** (e.g. `https://taxii.example.com/taxii2/`) **or** **API Root URL** (e.g. `https://taxii.example.com/api1/`). Auto-detected. A user name / password in the URL (`https://user:pass@host/`) is refused: it would be stored in plain text — use a credential. |
+| API root | blank | Only for discovery URLs: API root URL or title. Blank = server `default`, else the first listed. An API root URL that the discovery document does not list must be on the same host (scheme, host, port) as the discovery URL — the credential is never sent to another host. |
 | Collection | | Collection **id or title**. Use `\| taxii2collections` to list them. |
 | TAXII version | Auto-detect | `auto` negotiates 2.1, falls back to 2.0. Force `2.1` or `2.0` if a server misbehaves. |
 | Credential | blank | From §2. Blank = anonymous. |
 | Interval | 3600 | Seconds between polls (60–86400). |
 | Index | default | Destination index. |
 | Initial lookback (days) | 30 | History requested on first poll (`added_after = now - N days`). `0` = everything. |
-| STIX object types | blank | Optional `match[type]` filter, e.g. `indicator,malware`. |
+| STIX object types | blank | Optional `match[type]` filter, e.g. `indicator,malware`. Changing it discards an interrupted pagination (resume token / offset) but does **not** re-ingest older objects of newly added types; run `\| taxii2reset feed=<name> [added_after=...]` to backfill. |
 | Page size | 1000 | Objects per request (1–10000). |
-| Max objects per run | 0 | `0` = unlimited. When capped, the next run resumes from the checkpoint. |
+| Max objects per run | 0 | `0` = unlimited. When capped, the next run resumes exactly where this one stopped (TAXII 2.1 `next` token, TAXII 2.0 `Range` offset of the same query), so objects sharing one date added are never skipped. |
 | HTTP timeout (seconds) | 60 | Per request (5–600). |
 | Weight | 60 | 1–100, as in TIF; written into each event (`x_splunk_taxii2.weight`). |
 | Threat category | blank | Optional label written into each event. |
@@ -251,7 +263,10 @@ curl -s -H "$AUTH" "$SPLUNK/servicesNS/-/TA-taxii2/search/v2/jobs/export" \
 ## 6. Searching the data
 
 Each STIX object is one event (`sourcetype=taxii2:stix`, `source=taxii2://<feed>`).
-The original object is untouched; the add-on adds an `x_splunk_taxii2` object with
+The original object is untouched; the add-on adds an `x_splunk_taxii2` object (the
+**first** key of the JSON event, so it stays inside Splunk's JSON auto-extraction
+window — `limits.conf [spath] extraction_cutoff`, 5000 bytes by default — even for
+large reports or malware objects) with
 `feed`, `collection_id`, `collection_title`, `api_root`, `taxii_version`, `weight`,
 `threat_category`, `date_added` and observable lists (`ip`, `domain`, `url`,
 `file_hash`, `email`, `file_name`, `other`) extracted from indicator patterns.
@@ -267,7 +282,12 @@ The original object is untouched; the add-on adds an `x_splunk_taxii2` object wi
 The **TAXII 2 Overview** dashboard shows objects by feed and type, top observables
 and the latest indicators. The (disabled by default) saved search
 *TAXII2 - Build Intel Lookup* maintains the `ta_taxii2_intel_lookup` KV store lookup
-of current, non-revoked observables for correlation searches.
+of current, non-revoked observables for correlation searches: one row per
+(feed, observable type, value), using the latest version of each indicator per feed
+(indicators without the optional `revoked` property count as not revoked). `ip`,
+`domain`, `file_hash` and `email` values are stored lower-case, so lookups of those
+types match case-insensitively; `url` and `file_name` values keep their case and
+match case-sensitively.
 
 ## 7. Troubleshooting
 
@@ -278,12 +298,18 @@ Start with the **TAXII 2 Troubleshooting** dashboard, or run the commands direct
 | `\| taxii2feeds` | One row per feed: configuration (no secrets), checkpoint state, `health` = `ok` / `stale` (no success for 3 × interval) / `error` / `never_run`, `last_error`, `last_hint`. |
 | `\| taxii2feeds name=my_feed` | Same, one feed. |
 | `\| taxii2test feed=my_feed` | Step-by-step diagnostic: `configuration`, `dns`, `tls` (protocol, cipher, certificate subject/issuer/expiry), `discovery`, `api_root`, `authentication`, `collections`, `collection`, `objects`, `checkpoint`. Each row has `status` (PASS/WARN/FAIL/SKIP), `detail` and `remediation`. |
-| `\| taxii2test url=https://taxii.example.com/taxii2/ account=vendor_x collection="Indicators"` | Test a server **before** creating a feed (`api_root=`, `taxii_version=`, `use_proxy=t`, `sample=` also accepted). |
+| `\| taxii2test url=https://taxii.example.com/taxii2/ account=vendor_x collection="Indicators"` | Test a server **before** creating a feed (`api_root=`, `taxii_version=`, `use_proxy=t`, `sample=` also accepted). A stored credential (`account=`) is only accepted for a URL on the host of a configured feed that uses it; without `account=` the request is anonymous. With `feed=`, `account=` is refused (the feed's own credential is used); `api_root=`, `collection=`, `taxii_version=`, `use_proxy=` override the feed for this test. |
 | `\| taxii2discover url=https://taxii.example.com/taxii2/ account=vendor_x` | List API roots (title, versions, max_content_length, default). |
 | `\| taxii2collections feed=my_feed` | List collections (id, title, can_read, can_write, media types). Also `url=… account=… api_root=…`. |
 | `\| taxii2fetch feed=my_feed limit=10` | Fetch sample objects live (no indexing, no checkpoint change). Options: `added_after=`, `types=`, `limit=` (max 1000). |
 | `\| taxii2reset feed=my_feed` | Delete the feed's checkpoint: next poll starts again from *Initial lookback*. |
 | `\| taxii2reset feed=my_feed added_after=2026-01-01T00:00:00Z` | Move the high-water mark to a specific time. |
+
+A reset made while the feed is polling is safe: the running poll notices the deleted
+checkpoint (or the new `reset_generation` written by a rewind) before its next save,
+stops without overwriting the reset and logs `action=abort reason=checkpoint_reset`;
+objects of the page it was writing may be indexed once more by the next poll. To
+avoid even that, disable the input before resetting.
 
 Logs:
 
@@ -313,6 +339,8 @@ Common problems:
 | `dns` FAIL / timeouts | Egress blocked from Splunk Cloud → use a proxy, or ask Splunk Cloud support to allow the destination. |
 | Feed `stale` | Input disabled, or errors on every run — check `last_error` / `last_hint` in `\| taxii2feeds`. |
 | No new data but `status=success objects=0` | Nothing new since the checkpoint; use `\| taxii2fetch feed=… added_after=…` to compare, or `\| taxii2reset` to re-ingest. |
+| WARN `action=high_water_mark … no X-TAXII-Date-Added-Last header` | The server reports no date added (neither header nor `date_added` in objects). The add-on then moves the high-water mark to the request time of the last complete poll (server `Date` header, else local time − 5 min), never to the STIX `modified` time; a small overlap (duplicates) is possible. |
+| Feed stays `partial`, WARN `more=true without next … increase the page size` | A TAXII 2.1 server that sends `more` without a `next` token can only be paged by date; when more objects share one date added than fit in a page, raise the feed's *Page size*. |
 
 ## 8. Migrating from the ES Threat Intelligence Framework TAXII feed
 
@@ -395,7 +423,24 @@ docs/DESIGN.md                design specification
   disable them. Add private CAs to the credential instead.
 * Only `https://` TAXII URLs are accepted.
 * Client certificate/key PEMs are written to a private (`0600`) temporary file only
-  for the duration of the TLS handshake setup and removed immediately.
+  for the duration of the TLS handshake setup and removed immediately (also when
+  writing fails). Pass-phrase protected keys are refused with a clear error (convert
+  with `openssl pkey -in key.pem -out key-unencrypted.pem`); OpenSSL is never allowed
+  to prompt for a pass phrase.
+* Credential values containing line breaks or other control characters are refused
+  (trailing newlines are stripped) and their values never appear in errors.
+  Unexpected exceptions are reported by class name only in the checkpoint, logs and
+  command output.
+* Feed URLs with a user name / password are refused; URLs shown by `| taxii2feeds`
+  and stored in the checkpoint / events are redacted (credential-like query
+  parameters masked).
+* A stored credential is only sent to its feed's server: `account=` cannot be
+  combined with `feed=`, `url=` + `account=` must point at the host of a feed using
+  that credential, and an API root on another host than the discovery URL is refused
+  unless the discovery document lists it.
+* The diagnostic commands require `list_storage_passwords`, are limited to
+  `admin` / `sc_admin` and are flagged `is_risky`; the troubleshooting dashboard
+  escapes the `feed` token (`$feed|s$`).
 * Secrets are never logged and never returned by the search commands.
 
 ## License

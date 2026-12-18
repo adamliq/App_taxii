@@ -342,6 +342,15 @@ def test_validate_feed():
     assert config.validate_feed(ok) == []
     assert config.validate_feed(dict(ok, interval="*/5 * * * *")) == []
     assert config.validate_feed({"url": "https://h/", "collection": "c"}) == []
+    # Credentials embedded in the URL would be stored in plain text in
+    # inputs.conf (and can never work: urllib does not send them).
+    errors = config.validate_feed({"url": "https://user:s3cr3t@h/taxii2/", "collection": "c"})
+    assert errors and "user name or password" in errors[0]
+    assert "s3cr3t" not in " ".join(errors)
+    errors = config.validate_feed({"url": "https://h/", "collection": "c",
+                                   "api_root": "https://u:p@h/api1/"})
+    assert errors and "API root" in errors[0]
+    assert config.validate_feed({"url": "https://h/taxii2/?x=a@b", "collection": "c"}) == []
 
     errors = config.validate_feed(dict(ok, url="http://x/"))
     assert len(errors) == 1 and "https://" in errors[0]
@@ -478,3 +487,35 @@ def test_memory_checkpoint_json_roundtrip():
     assert cp.all() == [cp.get("f")]
     cp.delete("f")
     assert cp.get("f") == {} and cp.all() == []
+
+
+
+def test_global_config_url_validator_rejects_userinfo():
+    import json
+    import os
+    import re
+    path = os.path.join(os.path.dirname(config.__file__), "..", "..", "..", "globalConfig.json")
+    with open(path) as handle:
+        text = handle.read()
+    data = json.loads(text)
+    patterns = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("field") == "url":
+                patterns.extend(v["pattern"] for v in node.get("validators", [])
+                                if v.get("type") == "regex")
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+    walk(data)
+    assert patterns
+    for pattern in patterns:
+        regex = re.compile(pattern)
+        assert regex.match("https://taxii.example.com/taxii2/")
+        assert regex.match("https://taxii.example.com:8443")
+        assert not regex.match("https://user:pass@taxii.example.com/taxii2/")
+        assert not regex.match("https://user@taxii.example.com")
+        assert not regex.match("http://taxii.example.com/")

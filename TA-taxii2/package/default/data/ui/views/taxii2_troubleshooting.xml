@@ -61,7 +61,7 @@
       <description>Runs | taxii2test for the selected feed: configuration, DNS, TLS, discovery, API root, authentication, collections, collection, objects and checkpoint. Read the remediation column for any WARN or FAIL row.</description>
       <table>
         <search>
-          <query>| taxii2test feed="$feed$"
+          <query>| taxii2test feed=$feed|s$
 | table step check status duration_ms detail remediation</query>
           <earliest>-1m</earliest>
           <latest>now</latest>
@@ -82,7 +82,7 @@
       <title>API roots: $feed$</title>
       <table>
         <search>
-          <query>| taxii2discover feed="$feed$"
+          <query>| taxii2discover feed=$feed|s$
 | table url title description versions max_content_length is_default</query>
           <earliest>-1m</earliest>
           <latest>now</latest>
@@ -96,7 +96,7 @@
       <title>Collections: $feed$</title>
       <table>
         <search>
-          <query>| taxii2collections feed="$feed$"
+          <query>| taxii2collections feed=$feed|s$
 | table id title description can_read can_write media_types</query>
           <earliest>-1m</earliest>
           <latest>now</latest>
@@ -117,7 +117,7 @@
       <title>Sample objects (live from the server, nothing is indexed): $feed$</title>
       <table>
         <search>
-          <query>| taxii2fetch feed="$feed$" limit=5
+          <query>| taxii2fetch feed=$feed|s$ limit=5
 | table type id name created modified pattern _raw</query>
           <earliest>-1m</earliest>
           <latest>now</latest>
@@ -135,7 +135,7 @@
       <title>Poll results: $feed$</title>
       <table>
         <search>
-          <query>index=_internal source=*ta_taxii2_taxii2_feed.log* feed="$feed$" action=poll
+          <query>index=_internal source=*ta_taxii2_taxii2_feed.log* feed=$feed|s$ action=poll
 | table _time status objects pages duration_ms added_after taxii_version collection http_status error hint
 | sort 0 - _time</query>
           <earliest>$time.earliest$</earliest>

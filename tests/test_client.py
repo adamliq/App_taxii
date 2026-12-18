@@ -15,7 +15,7 @@ from mock_taxii_server import (INDICATORS_ID, MEDIA_STIX_20, MEDIA_TAXII_20, MED
 from taxii2_common import USER_AGENT
 from taxii2_common import client as client_mod
 from taxii2_common.client import (ObjectPage, TaxiiAuth, TaxiiClient, TaxiiError,
-                                  ensure_trailing_slash, redact_url)
+                                  ensure_trailing_slash, redact_url, step_back)
 
 SECRET = "S3cr3t-P@ss"
 
@@ -167,6 +167,36 @@ class TestAuth(object):
             TaxiiAuth("kerberos")
         assert exc.value.hint
 
+    def test_trailing_newlines_are_stripped(self):
+        assert TaxiiAuth("bearer", api_key=SECRET + "\n").headers() == {
+            "Authorization": "Bearer " + SECRET}
+        assert TaxiiAuth("basic", username=" user\n", password=SECRET + "\r\n").password == SECRET
+
+    @pytest.mark.parametrize("field", ["api_key", "username", "password", "api_key_header"])
+    def test_control_characters_rejected_without_echoing_the_value(self, field):
+        kwargs = {"api_key": "ok", "username": "u", "password": "p"}
+        kwargs[field] = "abc" + SECRET + "\r\nX-Injected: 1"
+        with pytest.raises(TaxiiError) as exc:
+            TaxiiAuth("api_key", **kwargs)
+        assert field in exc.value.message
+        assert SECRET not in exc.value.message + (exc.value.hint or "")
+
+    def test_invalid_api_key_header_name(self):
+        with pytest.raises(TaxiiError):
+            TaxiiAuth("api_key", api_key="x", api_key_header="X Api Key")
+
+    def test_invalid_header_value_never_leaks_the_secret(self, mock_server_21):
+        # Bypass TaxiiAuth validation: whatever http.client rejects must not
+        # surface its message (it contains the header value).
+        auth = TaxiiAuth("bearer", api_key="placeholder")
+        auth.api_key = SECRET + "\nInjected: 1"
+        client = TaxiiClient(auth=auth, allow_http=True, max_retries=0)
+        with pytest.raises(TaxiiError) as exc:
+            client.discover(mock_server_21.discovery_url)
+        text = exc.value.message + (exc.value.hint or "") + repr(exc.value)
+        assert SECRET not in text
+        assert "ValueError" in exc.value.message
+
 
 # ---------------------------------------------------------------------------
 # Client construction and URL checks
@@ -243,6 +273,19 @@ class TestDiscovery(object):
         root = make_client().resolve_api_root(mock_server_21.discovery_url,
                                               mock_server_21.api_root2_url.rstrip("/"))
         assert root == mock_server_21.api_root2_url
+
+    def test_unlisted_api_root_on_another_host_is_refused(self):
+        with MockTaxiiServer(auth="basic", password=SECRET) as legit, \
+                MockTaxiiServer(num_objects=1) as evil:
+            client = TaxiiClient(auth=TaxiiAuth("basic", username="user", password=SECRET),
+                                 allow_http=True, max_retries=0)
+            with pytest.raises(TaxiiError) as exc:
+                client.resolve_api_root(legit.discovery_url, evil.api_root_url)
+            assert "another host" in exc.value.message
+            assert evil.requests == []
+            # Same host, not listed: still allowed (warning only).
+            unlisted = legit.url + "/api9/"
+            assert client.resolve_api_root(legit.discovery_url, unlisted) == unlisted
 
     def test_resolve_by_relative_url(self, mock_server_21):
         root = make_client().resolve_api_root(mock_server_21.discovery_url, "/api2")
@@ -509,9 +552,40 @@ class TestPagination21(object):
             assert all(p.next_token is None for p in pages)
             objreqs = [r for r in srv.requests if r["path"].endswith("/objects/")]
             assert "added_after" not in objreqs[0]["query"]
-            assert objreqs[1]["query"]["added_after"] == srv.date_added[9]
-            assert objreqs[2]["query"]["added_after"] == srv.date_added[19]
+            # Inclusive re-query: 1 ms before Date-Added-Last (added_after is
+            # exclusive and unread objects may share that date).
+            assert objreqs[1]["query"]["added_after"] == step_back(srv.date_added[9])
+            assert objreqs[1]["query"]["added_after"] == "2024-01-01T00:08:59.999Z"
+            # Page 2 = the boundary object again (dropped) + 9 new ones.
+            assert objreqs[2]["query"]["added_after"] == step_back(srv.date_added[18])
             assert all("next" not in r["query"] for r in objreqs)
+
+    def test_more_without_next_does_not_skip_objects_sharing_a_date(self):
+        # 25 objects in 5 groups of 5 sharing one date added; pages of 7 end
+        # in the middle of a group.
+        with MockTaxiiServer(num_objects=0, max_page_size=7, omit_next=True) as srv:
+            from mock_taxii_server import _DEFAULT_BASE
+            import datetime
+            for g in range(5):
+                srv_objs = srv._generate(5)
+                srv.add_objects(srv_objs, start=_DEFAULT_BASE + datetime.timedelta(minutes=g),
+                                step=datetime.timedelta(0))
+            pages, objs = all_objects(make_client(), srv.api_root_url, INDICATORS_ID,
+                                      page_size=7)
+            assert sorted(o["id"] for o in objs) == sorted(o["id"] for o in srv.objects)
+            assert len(objs) == 25  # the overlap of the re-queries is dropped
+
+    def test_more_without_next_stops_when_a_whole_page_shares_one_date(self, caplog):
+        with MockTaxiiServer(num_objects=25, max_page_size=10, omit_next=True,
+                             date_step_seconds=0) as srv:
+            with caplog.at_level(logging.WARNING):
+                pages, objs = all_objects(make_client(), srv.api_root_url, INDICATORS_ID,
+                                          page_size=10)
+            # Cannot page past the group without a token: stop (no endless
+            # loop) and report more=true on the last page.
+            assert len(objs) == 10
+            assert pages[-1].more is True
+            assert "increase the page size" in caplog.text
 
     def test_date_bounds_from_objects_date_added(self):
         with MockTaxiiServer(num_objects=5, omit_date_headers=True,
@@ -520,11 +594,32 @@ class TestPagination21(object):
             assert pages[0].date_added_first == srv.date_added[0]
             assert pages[0].date_added_last == srv.date_added[-1]
 
-    def test_date_bounds_fall_back_to_modified(self):
+    def test_date_bounds_never_use_modified(self):
+        # 'modified' is the producer's clock, not the server's date added.
         with MockTaxiiServer(num_objects=5, omit_date_headers=True) as srv:
             pages, objs = all_objects(make_client(), srv.api_root_url, INDICATORS_ID)
+            assert all(o.get("modified") for o in objs)
             assert pages[0].date_added_first is None
-            assert pages[0].date_added_last == max(o["modified"] for o in objs)
+            assert pages[0].date_added_last is None
+            assert pages[0].server_date  # the response Date header (server clock)
+
+    def test_date_bounds_compare_parsed_times_not_strings(self):
+        objs = [{"date_added": "2024-01-01T00:00:00.500Z"},
+                {"date_added": "2024-01-01T00:00:00Z"},
+                {"date_added": "2024-01-01T00:00:59Z"},
+                {"date_added": "2024-01-01T00:00:59.900Z"},
+                {"date_added": "not a date"}]
+        first, last = TaxiiClient._date_bounds(objs, {})
+        assert first == "2024-01-01T00:00:00Z"
+        assert last == "2024-01-01T00:00:59.900Z"
+        assert TaxiiClient._date_bounds([{"modified": "2024-01-01T00:00:00Z"}], {}) == \
+            (None, None)
+
+    def test_step_back(self):
+        assert step_back("2024-01-01T00:00:00Z") == "2023-12-31T23:59:59.999Z"
+        assert step_back("2024-01-01T00:00:00.000500Z") == "2023-12-31T23:59:59.999Z"
+        assert step_back("2024-01-01T00:00:00.123Z") == "2024-01-01T00:00:00.122Z"
+        assert step_back("garbage") is None
 
     def _fake_pages(self, monkeypatch, client, bodies):
         """Make the client receive the given 2.1 envelopes in order."""
@@ -567,7 +662,8 @@ class TestPagination21(object):
         ])
         pages = list(client.iter_object_pages("https://h/api/", "c"))
         assert len(pages) == 2
-        assert calls[1]["added_after"] == "2024-01-01T00:00:00Z"
+        assert calls[1]["added_after"] == "2023-12-31T23:59:59.999Z"
+        assert pages[1].objects == []  # already returned: dropped
 
     def test_guard_more_without_next_or_dates(self, monkeypatch):
         client = TaxiiClient(version="2.1")
@@ -1001,8 +1097,8 @@ class TestTls(object):
         written = []
         original = TaxiiClient._write_temp_pem
 
-        def recording(pem):
-            path = original(pem)
+        def recording(pem, paths):
+            path = original(pem, paths)
             written.append(path)
             assert oct(os.stat(path).st_mode & 0o777) == oct(0o600)
             return path
@@ -1039,8 +1135,8 @@ class TestTls(object):
         written = []
         original = TaxiiClient._write_temp_pem
 
-        def recording(pem):
-            path = original(pem)
+        def recording(pem, paths):
+            path = original(pem, paths)
             written.append(path)
             return path
 
@@ -1053,3 +1149,64 @@ class TestTls(object):
         assert "client certificate" in str(exc.value)
         assert "BEGIN" not in str(exc.value) + exc.value.hint
         assert written and not any(os.path.exists(p) for p in written)
+
+    def test_temp_pem_removed_when_writing_fails(self, tls_material, monkeypatch, tmp_path):
+        import tempfile as tempfile_mod
+        monkeypatch.setattr(tempfile_mod, "tempdir", str(tmp_path))
+        real_fdopen = os.fdopen
+
+        class Full(object):
+            def __init__(self, handle):
+                self.handle = handle
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.handle.close()
+
+            def write(self, data):
+                raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(client_mod.os, "fdopen",
+                            lambda fd, mode="r": Full(real_fdopen(fd, mode)))
+        auth = TaxiiAuth(client_cert_pem=tls_material.client_cert_pem,
+                         client_key_pem=tls_material.client_key_pem)
+        with pytest.raises(TaxiiError) as exc:
+            TaxiiClient(auth=auth).ssl_context
+        assert "OSError" in exc.value.message
+        assert os.listdir(str(tmp_path)) == []  # no (partial) key file left behind
+
+    def test_encrypted_key_fails_fast_without_prompt(self, tls_material, tmp_path):
+        import shutil
+        import subprocess
+        if shutil.which("openssl") is None:
+            pytest.skip("openssl CLI not available")
+        enc = str(tmp_path / "enc.key")
+        subprocess.run(["openssl", "pkey", "-in", tls_material.path("client.key"), "-aes256",
+                        "-passout", "pass:secret", "-out", enc], check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with open(enc) as handle:
+            key = handle.read()
+        auth = TaxiiAuth(client_cert_pem=tls_material.client_cert_pem, client_key_pem=key)
+        start = time.time()
+        with pytest.raises(TaxiiError) as exc:
+            TaxiiClient(auth=auth).ssl_context
+        assert time.time() - start < 5
+        assert "encrypted" in exc.value.message
+        assert "openssl pkey" in exc.value.hint
+
+    def test_load_cert_chain_gets_a_password_callback(self, tls_material):
+        # Even for a key not recognisable as encrypted, OpenSSL must never
+        # prompt on the TTY / stdin (stdin is splunkd's protocol stream).
+        calls = []
+
+        class Ctx(object):
+            def load_cert_chain(self, **kwargs):
+                calls.append(kwargs)
+
+        auth = TaxiiAuth(client_cert_pem=tls_material.client_cert_pem,
+                         client_key_pem=tls_material.client_key_pem)
+        TaxiiClient(auth=auth)._load_client_cert(Ctx())
+        assert calls and callable(calls[0]["password"])
+        assert calls[0]["password"]() == b""

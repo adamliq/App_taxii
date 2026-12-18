@@ -44,7 +44,7 @@ from . import (
     SETTINGS_CONF,
     SETTINGS_REALM,
 )
-from .client import TaxiiAuth, TaxiiClient, TaxiiError
+from .client import TaxiiAuth, TaxiiClient, TaxiiError, redact_url
 
 __all__ = [
     "ACCOUNT_FIELDS",
@@ -453,6 +453,24 @@ def get_feed(service, name):
     )
 
 
+def get_user_capabilities(service):
+    """Return the capabilities (set of str) of the user running a search.
+
+    Reads ``/services/authentication/current-context`` with the search's own
+    session, so the answer is about the calling user.
+    """
+    response = service.get("authentication/current-context", output_mode="json")
+    data = _read_body(response)
+    capabilities = set()
+    for entry in data.get("entry") or []:
+        content = entry.get("content") or {}
+        values = content.get("capabilities") or []
+        if isinstance(values, str):
+            values = [values]
+        capabilities.update(str(v) for v in values)
+    return capabilities
+
+
 def feed_meta(feed):
     """Normalise a feed stanza into typed settings with defaults and bounds.
 
@@ -505,6 +523,20 @@ def _check_int(params, key, errors, label):
             label, minimum, maximum, number))
 
 
+_USERINFO_ERROR = ("{0} must not contain a user name or password (user:password@host): "
+                   "it would be stored in plain text in inputs.conf. Create a credential "
+                   "in Configuration > Credentials and select it as the feed's credential.")
+
+
+def _has_userinfo(url):
+    """True when ``url`` carries ``user[:password]@`` in its authority."""
+    try:
+        parsed = _urlparse(url)
+    except ValueError:
+        return False
+    return bool(parsed.scheme) and "@" in (parsed.netloc or "")
+
+
 def validate_feed(params):
     """Validate feed parameters; return a list of error messages (empty = OK).
 
@@ -527,7 +559,14 @@ def validate_feed(params):
                 raise ValueError
             parsed.port  # noqa: B018 - raises ValueError on a bad port
         except ValueError:
-            errors.append("URL '{0}' is not a valid https URL.".format(url))
+            errors.append("URL '{0}' is not a valid https URL.".format(redact_url(url)))
+        else:
+            if _has_userinfo(url):
+                errors.append(_USERINFO_ERROR.format("URL"))
+
+    api_root = _clean(params.get("api_root"))
+    if api_root and _has_userinfo(api_root):
+        errors.append(_USERINFO_ERROR.format("API root"))
 
     if not _clean(params.get("collection")):
         errors.append("Collection (id or title) is required.")

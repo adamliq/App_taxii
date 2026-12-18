@@ -10,11 +10,13 @@ specifications as needed by TA-taxii2:
 
   - TAXII 2.1: ``limit`` / ``next`` query parameters and the
     ``{"more": bool, "next": str, "objects": [...]}`` envelope.  When a server
-    says ``more`` but sends no ``next`` token, paging continues with
-    ``added_after = X-TAXII-Date-Added-Last``.
+    says ``more`` but sends no ``next`` token, paging continues inclusively
+    with ``added_after`` = 1 ms before ``X-TAXII-Date-Added-Last`` (objects
+    already returned are dropped), and stops when no new object appears.
   - TAXII 2.0: ``Range: items N-M`` request header, ``206 Partial Content`` and
     ``Content-Range: items N-M/T`` response header, STIX bundle body.  A server
     that ignores ``Range`` (``200``) is treated as returning a single page.
+    Paging can start at an offset (to resume an interrupted pagination).
 
 * Version negotiation (``version="auto"``): TAXII 2.1 media types are tried
   first and the client falls back to 2.0 when the server answers 406/415 or
@@ -223,6 +225,69 @@ def _normalise_url_for_compare(url):
     return urllib_parse.urlunsplit((parts.scheme.lower(), netloc, parts.path, "", ""))
 
 
+def url_origin(url):
+    """Return ``(scheme, host, port)`` of ``url`` (lower case, default port
+    filled in); ``None`` when the URL cannot be parsed."""
+    try:
+        parts = urllib_parse.urlsplit((url or "").strip())
+        scheme = parts.scheme.lower()
+        host = (parts.hostname or "").lower()
+        port = parts.port or {"https": 443, "http": 80}.get(scheme)
+    except ValueError:
+        return None
+    if not scheme or not host:
+        return None
+    return scheme, host, port
+
+
+def same_origin(a, b):
+    """True when two URLs share scheme, host and port."""
+    oa = url_origin(a)
+    return oa is not None and oa == url_origin(b)
+
+
+def step_back(timestamp):
+    """Return the RFC 3339 timestamp 1 ms (or more) before ``timestamp``.
+
+    TAXII ``added_after`` is exclusive; asking for ``added_after`` just
+    before a boundary date returns the objects *at* that date again, which
+    is needed to resume a pagination that stopped in the middle of a group
+    of objects sharing one ``date_added``.  ``None`` when unparseable.
+    """
+    from . import stix  # local: stix does not import the client
+    import math
+
+    epoch = stix.parse_timestamp(timestamp)
+    if epoch is None:
+        return None
+    millis = math.floor(epoch * 1000.0) - 1
+    return stix.format_timestamp(millis / 1000.0)
+
+
+def object_key(obj):
+    """Identity of one object version (``id|modified``) for de-duplication;
+    ``None`` for objects without an id."""
+    if not isinstance(obj, dict) or not obj.get("id"):
+        return None
+    return "{0}|{1}".format(obj.get("id"), obj.get("modified") or obj.get("created") or "")
+
+
+def _http_date_to_rfc3339(value):
+    """Convert an HTTP ``Date`` header to an RFC 3339 timestamp (or None)."""
+    if not value:
+        return None
+    try:
+        parsed = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if parsed is None:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    from . import stix
+    return stix.format_timestamp(parsed.timestamp())
+
+
 def _truncate(text, limit=MAX_ERROR_BODY):
     if text is None:
         return None
@@ -338,6 +403,9 @@ class TaxiiError(Exception):
         return "TaxiiError(status={0!r}, message={1!r})".format(self.status, self.message)
 
 
+_HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
+
+
 class TaxiiAuth(object):
     """Credentials for a TAXII server, as stored in the credential manager.
 
@@ -360,13 +428,32 @@ class TaxiiAuth(object):
                 hint="Use one of: " + ", ".join(self.AUTH_TYPES),
             )
         self.auth_type = auth_type
-        self.username = username or None
-        self.password = password or None
-        self.api_key_header = (api_key_header or "").strip() or self.DEFAULT_API_KEY_HEADER
-        self.api_key = api_key or None
+        # Values pasted from files often end with a newline: strip it.  Any
+        # control character left would make http.client raise an exception
+        # whose message contains the whole header value (the secret), so
+        # such values are refused here without ever echoing them.
+        self.username = self._clean("username", (username or "").strip()) or None
+        self.password = self._clean("password", (password or "").strip("\r\n")) or None
+        self.api_key_header = self._clean(
+            "api_key_header", (api_key_header or "").strip()) or self.DEFAULT_API_KEY_HEADER
+        if not _HEADER_NAME_RE.match(self.api_key_header):
+            raise TaxiiError(
+                "Credential field 'api_key_header' is not a valid HTTP header name",
+                hint="Use a header name such as X-API-Key (letters, digits and '-').")
+        self.api_key = self._clean("api_key", (api_key or "").strip()) or None
         self.client_cert_pem = (client_cert_pem or "").strip() or None
         self.client_key_pem = (client_key_pem or "").strip() or None
         self.ca_bundle_pem = (ca_bundle_pem or "").strip() or None
+
+    @staticmethod
+    def _clean(field, value):
+        if any(ord(c) < 0x20 or ord(c) == 0x7f for c in value):
+            raise TaxiiError(
+                "Credential field '{0}' contains control characters (e.g. a line "
+                "break)".format(field),
+                hint="Edit the credential in Configuration > Credentials and enter the "
+                     "{0} again without line breaks or other control characters.".format(field))
+        return value
 
     def missing_fields(self):
         """Return the names of fields required by ``auth_type`` that are empty."""
@@ -460,14 +547,21 @@ class ObjectPage(object):
         next_token: TAXII 2.1 ``next`` token to request the following page,
             ``None`` when no more pages or for TAXII 2.0.
         date_added_first / date_added_last: ``X-TAXII-Date-Added-First`` /
-            ``-Last`` headers, falling back to the min / max ``date_added``
-            (last: else max ``modified``) of the objects.
+            ``-Last`` headers, falling back to the earliest / latest
+            ``date_added`` embedded in the objects; ``None`` when the server
+            reports neither (the STIX ``modified`` time is never used: it is
+            the producer's clock, not the date the server added the object).
+        server_date: the response ``Date`` header as RFC 3339 (server clock),
+            or ``None``.
+        next_offset: TAXII 2.0 only: the ``Range`` offset of the following
+            page (``None`` for 2.1).
         status, url, elapsed_ms: details of the HTTP request (diagnostics).
         total: TAXII 2.0 ``Content-Range`` total, when known.
     """
 
     def __init__(self, objects, more=False, next_token=None, date_added_first=None,
-                 date_added_last=None, status=None, url=None, elapsed_ms=None, total=None):
+                 date_added_last=None, status=None, url=None, elapsed_ms=None, total=None,
+                 server_date=None, next_offset=None):
         self.objects = objects
         self.more = more
         self.next_token = next_token
@@ -477,6 +571,8 @@ class ObjectPage(object):
         self.url = url
         self.elapsed_ms = elapsed_ms
         self.total = total
+        self.server_date = server_date
+        self.next_offset = next_offset
 
     def __len__(self):
         return len(self.objects)
@@ -703,15 +799,25 @@ class TaxiiClient(object):
         ``load_cert_chain`` only accepts file paths, so the PEM is written to
         files created by ``tempfile`` (mode 0600) and removed immediately.
         """
+        if "ENCRYPTED" in (self.auth.client_key_pem or "") or \
+                "ENCRYPTED PRIVATE KEY" in (self.auth.client_cert_pem or ""):
+            raise TaxiiError(
+                "The client private key of the credential is encrypted (pass phrase "
+                "protected)",
+                hint="Provide the private key unencrypted in PEM format, e.g. convert it "
+                     "with: openssl pkey -in key.pem -out key-unencrypted.pem")
         paths = []
         try:
-            cert_path = self._write_temp_pem(self.auth.client_cert_pem)
-            paths.append(cert_path)
+            cert_path = self._write_temp_pem(self.auth.client_cert_pem, paths)
             key_path = None
             if self.auth.client_key_pem:
-                key_path = self._write_temp_pem(self.auth.client_key_pem)
-                paths.append(key_path)
-            context.load_cert_chain(certfile=cert_path, keyfile=key_path)
+                key_path = self._write_temp_pem(self.auth.client_key_pem, paths)
+            # The password callback matters: without it OpenSSL prompts for the
+            # pass phrase of an encrypted key on the TTY / stdin, which blocks
+            # the input and, for a search command, reads splunkd's protocol
+            # stream.  With it an encrypted key fails at once.
+            context.load_cert_chain(certfile=cert_path, keyfile=key_path,
+                                    password=lambda: b"")
         except (ssl.SSLError, ValueError, OSError) as exc:
             raise TaxiiError(
                 "The client certificate/key of the credential could not be loaded ({0})".format(
@@ -727,17 +833,19 @@ class TaxiiClient(object):
                     pass
 
     @staticmethod
-    def _write_temp_pem(pem):
-        handle = tempfile.NamedTemporaryFile(
-            mode="w", suffix=".pem", prefix="ta_taxii2_", delete=False)
-        try:
-            os.chmod(handle.name, 0o600)
-            if not pem.endswith("\n"):
-                pem += "\n"
+    def _write_temp_pem(pem, paths):
+        """Write ``pem`` to a new private (0600) temp file and return its path.
+
+        The path is appended to ``paths`` *before* anything is written, so the
+        caller's cleanup removes the file even when writing fails (disk full).
+        """
+        fd, path = tempfile.mkstemp(suffix=".pem", prefix="ta_taxii2_")
+        paths.append(path)
+        if not pem.endswith("\n"):
+            pem += "\n"
+        with os.fdopen(fd, "w") as handle:
             handle.write(pem)
-        finally:
-            handle.close()
-        return handle.name
+        return path
 
     def _get_opener(self):
         if self._opener is None:
@@ -885,6 +993,15 @@ class TaxiiClient(object):
             raise self._network_error(exc.reason, url)
         except (socket.timeout, ssl.SSLError, OSError, http_client.HTTPException) as exc:
             raise self._network_error(exc, url)
+        except (ValueError, UnicodeError) as exc:
+            # e.g. http.client "Invalid header value b'...'" - the message
+            # would contain the header value (a credential): never use it.
+            raise TaxiiError(
+                "Invalid request header or URL ({0})".format(exc.__class__.__name__),
+                url=url,
+                hint="A credential field or the URL contains characters that cannot be "
+                     "sent in an HTTP request (e.g. a line break or non-ASCII text). "
+                     "Re-enter the credential and check the URL.")
         try:
             status = fp.status if hasattr(fp, "status") else fp.getcode()
             resp_headers = dict((k.lower(), v) for k, v in fp.headers.items())
@@ -1056,6 +1173,17 @@ class TaxiiClient(object):
                 for root in roots:
                     if _normalise_url_for_compare(root) == wanted_norm:
                         return root
+                if not same_origin(chosen, base):
+                    # The credential is only ever sent to the server it was
+                    # configured for (an api_root= override must not divert
+                    # it to another host).
+                    raise TaxiiError(
+                        "API root {0} is not listed by the discovery document at {1} and "
+                        "is on another host".format(redact_url(chosen), redact_url(url)),
+                        url=url,
+                        hint="Use an API root listed by the discovery document, or one on "
+                             "the same host. To poll another server, configure its URL "
+                             "(and credential) as the feed URL.")
                 self.logger.warning(
                     "action=resolve_api_root api_root=%s message=\"not listed by discovery; "
                     "using it as configured\"", redact_url(chosen))
@@ -1153,12 +1281,14 @@ class TaxiiClient(object):
         return ",".join(cleaned) or None
 
     def iter_object_pages(self, api_root_url, collection_id, added_after=None,
-                          types=None, page_size=1000, next_token=None):
+                          types=None, page_size=1000, next_token=None, start_offset=0):
         """Yield :class:`ObjectPage` objects for a collection.
 
         ``added_after`` filters on the server's date added; ``types`` is a
         list or comma-separated string of STIX types (``match[type]``);
-        ``next_token`` resumes an interrupted TAXII 2.1 pagination.
+        ``next_token`` resumes an interrupted TAXII 2.1 pagination and
+        ``start_offset`` an interrupted TAXII 2.0 one (``Range`` offset of
+        the same ``added_after`` / ``types`` query).
         """
         try:
             page_size = int(page_size)
@@ -1169,7 +1299,7 @@ class TaxiiClient(object):
         url = self.objects_url(api_root_url, collection_id)
         types = self._types_param(types)
         if self.effective_version == TAXII_20:
-            pages = self._iter_pages_20(url, added_after, types, page_size)
+            pages = self._iter_pages_20(url, added_after, types, page_size, start_offset)
         else:
             pages = self._iter_pages_21(url, added_after, types, page_size, next_token)
         for page in pages:
@@ -1177,20 +1307,31 @@ class TaxiiClient(object):
 
     @staticmethod
     def _date_bounds(objects, headers):
-        first = headers.get("x-taxii-date-added-first")
-        last = headers.get("x-taxii-date-added-last")
+        """Return ``(date_added_first, date_added_last)`` of a page.
+
+        Only dates reported by the server count: the ``X-TAXII-Date-Added-*``
+        headers, else ``date_added`` values embedded in the objects (chosen by
+        parsed time, not string order: ``...00.5Z`` sorts before ``...00Z`` as
+        text).  The STIX ``modified`` time is never used.  The original
+        strings are returned so the server gets its own format back.
+        """
+        from . import stix
+
+        first = headers.get("x-taxii-date-added-first") or None
+        last = headers.get("x-taxii-date-added-last") or None
         if not first or not last:
-            added = [o.get("date_added") for o in objects
-                     if isinstance(o, dict) and o.get("date_added")]
-            if not first and added:
-                first = min(added)
-            if not last:
-                if added:
-                    last = max(added)
-                else:
-                    modified = [o.get("modified") for o in objects
-                                if isinstance(o, dict) and o.get("modified")]
-                    last = max(modified) if modified else None
+            added = []
+            for obj in objects:
+                if isinstance(obj, dict) and obj.get("date_added"):
+                    value = str(obj.get("date_added"))
+                    epoch = stix.parse_timestamp(value)
+                    if epoch is not None:
+                        added.append((epoch, value))
+            if added:
+                if not first:
+                    first = min(added, key=lambda item: item[0])[1]
+                if not last:
+                    last = max(added, key=lambda item: item[0])[1]
         return first, last
 
     def _iter_pages_21(self, url, added_after, types, page_size, next_token):
@@ -1198,6 +1339,9 @@ class TaxiiClient(object):
         cur_after = added_after or None
         seen_tokens = set()
         seen_after = set([cur_after]) if cur_after else set()
+        # Paging by date (more=true without next): object versions already
+        # yielded, to drop the overlap of the inclusive re-query.
+        seen_keys = None
         while True:
             params = [("limit", page_size)]
             if cur_after:
@@ -1215,13 +1359,23 @@ class TaxiiClient(object):
             nxt = data.get("next")
             nxt = str(nxt) if nxt not in (None, "") else None
             first, last = self._date_bounds(objects, response.headers)
+            received = len(objects)
+            if seen_keys is not None:
+                fresh = []
+                for obj in objects:
+                    key = object_key(obj)
+                    if key is not None and key in seen_keys:
+                        continue
+                    fresh.append(obj)
+                objects = fresh
             yield ObjectPage(objects, more=more, next_token=nxt if more else None,
                              date_added_first=first, date_added_last=last,
                              status=response.status, url=response.url,
-                             elapsed_ms=response.elapsed_ms)
+                             elapsed_ms=response.elapsed_ms,
+                             server_date=_http_date_to_rfc3339(response.headers.get("date")))
             if not more:
                 return
-            if not objects:
+            if not received:
                 self.logger.warning("action=paginate url=%s message=\"server reported more=true "
                                     "with an empty page; stopping\"", redact_url(url))
                 return
@@ -1232,17 +1386,41 @@ class TaxiiClient(object):
                     return
                 seen_tokens.add(nxt)
                 cur_next = nxt
+                seen_keys = None
             else:
-                if not last or last in seen_after:
-                    self.logger.warning("action=paginate url=%s message=\"more=true without next "
-                                        "and no new date added; stopping\"", redact_url(url))
+                # No token: continue by date.  added_after is exclusive and
+                # objects not yet returned may share the last date, so ask
+                # again from just before it and drop what was already seen.
+                new_after = step_back(last) if last else None
+                if not new_after:
+                    self.logger.warning(
+                        "action=paginate url=%s message=\"more=true without next and the server "
+                        "reports no date added; stopping\"", redact_url(url))
                     return
-                seen_after.add(last)
+                if seen_keys is not None and not objects:
+                    self.logger.warning(
+                        "action=paginate url=%s added_after=%s message=\"more=true without next "
+                        "and no new objects at the page boundary (more objects share one date "
+                        "added than fit in a page); stopping - increase the page size\"",
+                        redact_url(url), new_after)
+                    return
+                if seen_keys is None:
+                    seen_keys = set()
+                for obj in objects:
+                    key = object_key(obj)
+                    if key is not None:
+                        seen_keys.add(key)
+                if new_after in seen_after and not objects:
+                    return
+                seen_after.add(new_after)
                 cur_next = None
-                cur_after = last
+                cur_after = new_after
 
-    def _iter_pages_20(self, url, added_after, types, page_size):
-        start = 0
+    def _iter_pages_20(self, url, added_after, types, page_size, start_offset=0):
+        try:
+            start = max(0, int(start_offset or 0))
+        except (TypeError, ValueError):
+            start = 0
         params = []
         if added_after:
             params.append(("added_after", added_after))
@@ -1281,14 +1459,16 @@ class TaxiiClient(object):
                     more = len(objects) >= page_size
             # 200: the server ignored Range -> single page.
             first, last = self._date_bounds(objects, response.headers)
+            new_start = end + 1 if end is not None else start + len(objects)
+            if not objects or new_start <= start:
+                more = False
             yield ObjectPage(objects, more=more, next_token=None,
                              date_added_first=first, date_added_last=last,
                              status=response.status, url=response.url,
-                             elapsed_ms=response.elapsed_ms, total=total)
-            if not more or not objects:
-                return
-            new_start = end + 1 if end is not None else start + len(objects)
-            if new_start <= start:
+                             elapsed_ms=response.elapsed_ms, total=total,
+                             server_date=_http_date_to_rfc3339(response.headers.get("date")),
+                             next_offset=new_start if more else None)
+            if not more:
                 return
             start = new_start
 

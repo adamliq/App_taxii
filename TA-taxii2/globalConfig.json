@@ -483,8 +483,8 @@
                             "validators": [
                                 {
                                     "type": "regex",
-                                    "pattern": "^https://\\S+$",
-                                    "errorMsg": "URL must start with https:// and contain no spaces."
+                                    "pattern": "^https://[^\\s/@?#]+(/\\S*)?$",
+                                    "errorMsg": "URL must start with https://, contain no spaces and no user name or password (use a credential instead)."
                                 },
                                 {
                                     "type": "string",

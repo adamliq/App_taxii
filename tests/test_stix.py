@@ -742,3 +742,18 @@ def test_module_has_no_splunk_imports():
         source = handle.read()
     for name in ("splunklib", "solnlib", "splunk.", "import_declare_test", "splunktaucclib"):
         assert ("import " + name) not in source and ("from " + name) not in source
+
+
+
+def test_enrich_block_is_the_first_key_of_the_event():
+    # Splunk's search-time JSON extraction only reads the first
+    # limits.conf [spath] extraction_cutoff (5000) bytes of _raw.
+    import json as _json
+    obj = dict(INDICATOR, description="x" * 20000, x_splunk_taxii2={"stale": True})
+    out = enrich(obj, FEED_META)
+    raw = _json.dumps(out, separators=(",", ":"))
+    assert list(out)[0] == "x_splunk_taxii2"
+    assert raw.startswith('{"x_splunk_taxii2":{')
+    assert raw.index('"feed"') < 5000
+    assert "stale" not in out["x_splunk_taxii2"]
+    assert out["description"] == obj["description"]

@@ -29,6 +29,12 @@ except ImportError:  # pragma: no cover
 __all__ = [
     "STATE_FIELDS",
     "NEXT_TOKEN_ADDED_AFTER",
+    "RANGE_OFFSET",
+    "RANGE_ADDED_AFTER",
+    "RESUME_TYPES",
+    "BOUNDARY_KEYS",
+    "RESUME_FIELDS",
+    "RESET_GENERATION",
     "FeedCheckpoint",
     "MemoryCheckpoint",
     "connect_service",
@@ -60,6 +66,34 @@ STATE_FIELDS = {
 # ``next`` token is only meaningful together with the filters of the request
 # that produced it, so a resumed pagination must repeat them.
 NEXT_TOKEN_ADDED_AFTER = "next_token_added_after"
+
+# TAXII 2.0 resume position of an interrupted pagination: the ``Range``
+# offset of the next page and the ``added_after`` of the query it belongs to
+# (2.0 has no resume token; resuming by date would skip objects sharing the
+# boundary date_added because ``added_after`` is exclusive).
+RANGE_OFFSET = "range_offset"
+RANGE_ADDED_AFTER = "range_added_after"
+
+# ``match[type]`` filter (normalised) of the query a resume position belongs
+# to; the position is discarded when the feed's object types were edited.
+RESUME_TYPES = "resume_types"
+
+# TAXII 2.1 servers that send ``more`` without ``next``: an interrupted
+# pagination resumes by date, inclusively (``added_after`` 1 ms before the
+# last page's date added), so the last page is asked for again.  The
+# ``id|modified`` keys of that page are kept to drop those duplicates.
+BOUNDARY_KEYS = "boundary_keys"
+MAX_BOUNDARY_KEYS = 2000
+
+# Every field describing an in-progress pagination.
+RESUME_FIELDS = ("next_token", NEXT_TOKEN_ADDED_AFTER, RANGE_OFFSET, RANGE_ADDED_AFTER,
+                 RESUME_TYPES, BOUNDARY_KEYS)
+
+# Written by ``| taxii2reset feed=<name> added_after=...``.  A poll that is
+# running while the checkpoint is reset notices the changed value (or the
+# deleted document) before its next save and stops without overwriting the
+# reset.
+RESET_GENERATION = "reset_generation"
 
 # KV store bookkeeping fields stripped from returned documents.
 _INTERNAL_KEYS = ("_key", "_user")

@@ -40,13 +40,14 @@ no module-level Splunk imports, so it can be unit tested without Splunk;
 
 import collections
 import logging
+import re
 import socket
 import ssl
 import time
 import urllib.parse as urllib_parse
 
 from . import TAXII_20, TAXII_21
-from .client import TaxiiError, ensure_trailing_slash, redact_url
+from .client import TaxiiError, ensure_trailing_slash, redact_url, same_origin
 
 __all__ = [
     "PASS", "WARN", "FAIL", "SKIP",
@@ -173,8 +174,13 @@ def _error_text(exc):
     """Secret-free one-line description of an exception."""
     if isinstance(exc, TaxiiError):
         return exc.message
-    # Unexpected exception: report the class name and a short message only.
-    return "{0}: {1}".format(exc.__class__.__name__, _short(exc, 300))
+    # Unexpected exception: the class name only.  Its text may contain
+    # secrets (http.client echoes invalid header values, for instance).
+    text = exc.__class__.__name__
+    status = getattr(exc, "status", None)
+    if isinstance(status, int):
+        text += " (HTTP {0})".format(status)
+    return text
 
 
 def _error_hint(exc, default):
@@ -869,6 +875,14 @@ def run_diagnostics(client, url, api_root=None, collection=None, sample=1,
 
 COMMAND_LOGGER = "ta_taxii2_commands"
 
+# Capability required by the commands that contact TAXII servers or change
+# checkpoints (taxii2test, taxii2discover, taxii2collections, taxii2fetch,
+# taxii2reset).  admin and sc_admin hold it.
+REQUIRED_CAPABILITY = "list_storage_passwords"
+
+# Feed (input) names: same rule as the UCC input name validator.
+FEED_NAME_RE = re.compile(r"^[A-Za-z]\w*$")
+
 
 class UsageError(TaxiiError):
     """Invalid combination of search command options (reported as a search error)."""
@@ -889,6 +903,11 @@ class CommandSupport(object):
       (``feed=``) with explicitly given options layered on top, or an ad hoc
       target built from ``url=`` / ``account=`` / ... options.
     * :meth:`make_client` - ``config.build_client`` for that target.
+    * :meth:`require_capability` - refuse to run unless the calling user holds
+      :data:`REQUIRED_CAPABILITY`.
+    * :meth:`checkpoint_store` - the KV store checkpoint store, always in the
+      TA-taxii2 namespace (``self.service`` is bound to the app the search
+      runs in, e.g. ``search``, where the collection does not exist).
     * :meth:`fail` - log and end the search with a clean error that includes
       the TaxiiError hint.
     """
@@ -927,6 +946,51 @@ class CommandSupport(object):
             self._taxii_logger = logger
         return self._taxii_logger
 
+    @property
+    def splunkd_uri(self):
+        metadata = getattr(self, "_metadata", None)
+        searchinfo = getattr(metadata, "searchinfo", None)
+        return getattr(searchinfo, "splunkd_uri", None)
+
+    def checkpoint_store(self):
+        """FeedCheckpoint bound to the TA-taxii2 app namespace (owner nobody),
+        whatever app the search runs in."""
+        from taxii2_common import checkpoint  # lazy: needs Splunk libraries
+        return checkpoint.FeedCheckpoint(session_key=self.session_key,
+                                         server_uri=self.splunkd_uri)
+
+    def require_capability(self):
+        """Raise :class:`UsageError` unless the user may run this command.
+
+        The commands can make the search head contact any host and use stored
+        credentials, so they are limited to users holding
+        :data:`REQUIRED_CAPABILITY` (also enforced by metadata/default.meta).
+        """
+        from taxii2_common import config  # lazy: needs Splunk libraries
+        try:
+            capabilities = config.get_user_capabilities(self.service)
+        except Exception as exc:  # noqa: BLE001 - fail closed
+            raise UsageError(
+                "Could not check the capabilities of the current user ({0})".format(
+                    exc.__class__.__name__),
+                hint="{0} requires the {1} capability.".format(self.command_name,
+                                                                REQUIRED_CAPABILITY))
+        if REQUIRED_CAPABILITY not in capabilities:
+            raise UsageError(
+                "Permission denied: {0} requires the {1} capability".format(
+                    self.command_name, REQUIRED_CAPABILITY),
+                hint="Ask a Splunk administrator (admin / sc_admin) to run it.")
+
+    @staticmethod
+    def check_feed_name(name):
+        """Validate a feed= value (refuses quotes, spaces, SPL fragments)."""
+        if not FEED_NAME_RE.match(name or ""):
+            raise UsageError(
+                "Invalid feed name '{0}'".format(_short(name, 100)),
+                hint="Feed names begin with a letter and contain only letters, digits "
+                     "and underscores; run | taxii2feeds to list them.")
+        return name
+
     # ------------------------------------------------------------ targets
 
     # Option attribute -> feed stanza key used for ad hoc targets / overrides.
@@ -938,19 +1002,35 @@ class CommandSupport(object):
 
         ``feed=<name>`` loads the configured input stanza through
         ``config.get_feed``; options such as ``api_root=`` given together with
-        ``feed=`` override the stanza for this search only.  Without
-        ``feed=``, ``url=`` is required and an ad hoc feed dict is built.
+        ``feed=`` override the stanza for this search only (``account=`` is
+        refused: a feed's credential is only used for that feed).  Without
+        ``feed=``, ``url=`` is required and an ad hoc feed dict is built; a
+        stored credential (``account=``) is then only accepted for the host of
+        a configured feed that uses it.  The caller must hold
+        :data:`REQUIRED_CAPABILITY`.
         Raises :class:`TaxiiError` with a hint on invalid combinations.
         """
         from taxii2_common import config  # lazy: needs Splunk libraries
 
+        self.require_capability()
         feed_name = (getattr(self, "feed", None) or "").strip() or None
         url = (getattr(self, "url", None) or "").strip() or None
+        account = (getattr(self, "account", None) or "").strip() or None
         if feed_name and url:
             raise UsageError("Specify either feed=<name> or url=<URL>, not both",
                              hint="Use feed= for a configured feed, or url= (with optional "
                                   "account=) to test a server ad hoc.")
+        if feed_name and account:
+            # A feed's credential is only ever used with that feed (and the
+            # feed's own server): no account= override.
+            raise UsageError(
+                "account= cannot be combined with feed=",
+                hint="feed= always uses the feed's own credential. To try another "
+                     "credential, use url=<URL> account=<credential>.")
+        if url and account:
+            self._check_account_for_url(config, url, account)
         if feed_name:
+            self.check_feed_name(feed_name)
             feed = dict(config.get_feed(self.service, feed_name))
             feed.setdefault("name", feed_name)
             for option in self.TARGET_OPTIONS:
@@ -980,6 +1060,19 @@ class CommandSupport(object):
                              hint="Specify collection=<id or title>; run | taxii2collections "
                                   "to list the available collections.")
         return feed_name, feed
+
+    def _check_account_for_url(self, config, url, account):
+        """A stored credential may only be sent to the server of a feed that
+        is configured with it (same scheme, host and port)."""
+        for feed in config.list_feeds(self.service):
+            if (feed.get("account") or "") == account and same_origin(feed.get("url"), url):
+                return
+        raise TaxiiError(
+            "Credential '{0}' is not used by any configured feed on {1}".format(
+                account, redact_url(url)),
+            hint="A stored credential is only sent to the server of a feed that uses it. "
+                 "Use the URL (host) of such a feed, use feed=<name>, or test without "
+                 "account=.")
 
     def make_client(self, feed):
         """Build the TaxiiClient for a feed dict (credentials decrypted by config)."""

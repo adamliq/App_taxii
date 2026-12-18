@@ -41,9 +41,13 @@ fail_once_with      HTTP status returned by the first request only (e.g. 429,
 retry_after         ``Retry-After`` header value sent with injected failures.
 always_status       HTTP status returned for every request (e.g. 401, 500).
 omit_next           2.1: send ``more: true`` without ``next`` (client must
-                    fall back to ``added_after = X-TAXII-Date-Added-Last``).
+                    page on by date added, re-asking from just before
+                    ``X-TAXII-Date-Added-Last``).
 ignore_range        2.0: ignore ``Range`` and answer ``200`` with everything.
 omit_date_headers   Do not send ``X-TAXII-Date-Added-First/Last``.
+date_step_seconds   Seconds between consecutive date_added values of the
+                    generated objects (default 60; 0 = every object shares one
+                    date_added, like a bulk import).
 relative_api_roots  Discovery lists API roots as relative references
                     (``/api1/`` and ``../api2``) instead of absolute URLs.
 no_default          Discovery has no ``default`` API root.
@@ -197,7 +201,8 @@ class MockTaxiiServer(object):
                  max_page_size=None, fail_once_with=None, retry_after=None,
                  always_status=None, omit_next=False, ignore_range=False,
                  omit_date_headers=False, relative_api_roots=False, no_default=False,
-                 response_delay=0, ssl_context=None, host="127.0.0.1"):
+                 response_delay=0, ssl_context=None, host="127.0.0.1",
+                 date_step_seconds=60):
         if version not in ("2.0", "2.1", "both"):
             raise ValueError("version must be '2.0', '2.1' or 'both'")
         if auth not in ("none", "basic", "bearer", "api_key"):
@@ -222,6 +227,7 @@ class MockTaxiiServer(object):
         self.response_delay = response_delay
         self.ssl_context = ssl_context
         self.host = host
+        self.date_step = datetime.timedelta(seconds=date_step_seconds)
 
         self.requests = []
         self._lock = threading.Lock()
@@ -268,12 +274,15 @@ class MockTaxiiServer(object):
             })
         return objs
 
-    def add_objects(self, objs, start=None):
-        """Append objects with strictly increasing date_added values.
+    def add_objects(self, objs, start=None, step=None):
+        """Append objects with increasing date_added values.
 
         ``start`` (datetime) sets the first date_added; by default it follows
-        the last existing record by one minute (or ``base_date``).
+        the last existing record by one minute (or ``base_date``).  ``step``
+        (timedelta) is the distance between consecutive objects (default
+        ``date_step_seconds``; zero gives every object the same date_added).
         """
+        step = self.date_step if step is None else step
         with self._lock:
             if start is None:
                 if self._records:
@@ -281,7 +290,7 @@ class MockTaxiiServer(object):
                 else:
                     start = self.base_date
             for i, obj in enumerate(objs):
-                self._records.append((start + datetime.timedelta(minutes=i), copy.deepcopy(obj)))
+                self._records.append((start + step * i, copy.deepcopy(obj)))
 
     @property
     def objects(self):

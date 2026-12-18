@@ -62,7 +62,8 @@ TA-taxii2/
       data/ui/nav/default.xml     (UCC nav + our dashboards)
       data/ui/views/taxii2_overview.xml
       data/ui/views/taxii2_troubleshooting.xml
-    metadata/default.meta         (only if UCC does not generate a suitable one)
+    metadata/default.meta         (replaces UCC's generated one: app-wide [] stanza plus
+                                   admin/sc_admin-only access to the diagnostic commands)
 tests/
   conftest.py  mock_taxii_server.py  test_client.py  test_stix.py
   test_feed_runner.py  test_diagnostics.py
@@ -189,12 +190,18 @@ class TaxiiClient(object):
     def resolve_api_root(self, url, api_root=None) -> str
         # if url's response has "api_roots" -> it's discovery: pick api_root by exact URL, by title (via
         #   get_api_root on each), else "default", else first. Otherwise url itself is the API root.
+        # An api_root URL not listed by discovery is used (with a warning) only when it is on the
+        #   same scheme/host/port as the discovery URL; otherwise TaxiiError (the credential is
+        #   never sent to another host).
         # returned URL always ends with "/"
     def list_collections(self, api_root_url) -> list   # list of collection dicts
     def resolve_collection(self, api_root_url, collection) -> dict
         # match by id first, then title (case-insensitive). TaxiiError(hint=available titles) if none.
     def iter_object_pages(self, api_root_url, collection_id, added_after=None,
-                          types=None, page_size=1000, next_token=None) -> Iterator["ObjectPage"]
+                          types=None, page_size=1000, next_token=None,
+                          start_offset=0) -> Iterator["ObjectPage"]
+        # start_offset: TAXII 2.0 Range offset to resume an interrupted pagination of the
+        #   same added_after / types query
     def get_manifest(...)  # optional, not required
 
 class TaxiiResponse(object):
@@ -205,8 +212,12 @@ class ObjectPage(object):
     objects: list          # STIX objects in this page
     more: bool
     next_token: str|None   # 2.1 "next"; 2.0 -> None
-    date_added_first: str|None   # X-TAXII-Date-Added-First header (or min date_added seen)
-    date_added_last: str|None    # X-TAXII-Date-Added-Last header (or max of objects' date_added / modified)
+    next_offset: int|None  # 2.0: Range offset of the following page; 2.1 -> None
+    date_added_first: str|None   # X-TAXII-Date-Added-First header (or earliest object date_added)
+    date_added_last: str|None    # X-TAXII-Date-Added-Last header (or latest object date_added);
+                                 # None when the server reports neither. Chosen by parsed time
+                                 # (not string order); STIX "modified" is NEVER used (producer clock).
+    server_date: str|None  # response Date header as RFC 3339 (server clock)
 ```
 
 Version negotiation (`version="auto"`): send `Accept: application/taxii+json;version=2.1`
@@ -225,9 +236,13 @@ Media types:
 
 2.1 pagination: query `limit=page_size`, `next=<token>`, `added_after`,
 `match[type]`. Continue while `more` is true and `next` present. If `more` is
-true but no `next`, continue using `added_after = X-TAXII-Date-Added-Last`.
-Guard against infinite loops: stop if a page returns 0 objects, or the same
-`next`/`added_after` repeats.
+true but no `next`, continue inclusively with `added_after` = 1 ms before
+`X-TAXII-Date-Added-Last` (`added_after` is exclusive and objects not yet
+returned may share that date) and drop objects already returned (`id|modified`).
+Stop (warning) when the server reports no date added, or when a re-query brings
+no new object (more objects share one date added than fit in a page — the page
+size must be raised). Guard against infinite loops: stop if a page returns 0
+objects, or the same `next` repeats.
 
 ## stix.py — public interface
 
@@ -244,6 +259,8 @@ def enrich(obj: dict, feed_meta: dict) -> dict
     # returns a shallow copy with "x_splunk_taxii2": {feed, collection_id, collection_title, api_root,
     #   taxii_version, weight (int), threat_category, date_added, + observable lists from
     #   extract_observables(obj["pattern"]) for indicators with pattern_type stix (or missing pattern_type)}
+    # The block is the FIRST key (JSON auto-extraction only reads the first
+    # limits.conf [spath] extraction_cutoff = 5000 bytes of _raw).
     # original object fields untouched.
 def event_time(obj: dict) -> float   # epoch from modified, else created, else date_added, else time.time()
 def parse_timestamp(value: str) -> float|None   # RFC3339 with optional fractional secs / Z
@@ -276,8 +293,15 @@ fields: `_key` = feed name, plus the state below). One document per feed:
 ```python
 STATE_FIELDS = {
   "feed": str, "api_root": str, "collection_id": str, "taxii_version": str,
-  "added_after": str|None,      # high-water mark: next poll asks added_after=this
+  "added_after": str|None,      # high-water mark: next poll asks added_after=this. While a
+                                # query is unfinished: 1 ms before the last page's date added
   "next_token": str|None,       # 2.1 resume token for an interrupted pagination
+  # internal resume fields (RESUME_FIELDS): next_token_added_after (query of the token),
+  # range_offset + range_added_after (2.0 Range resume), resume_types (match[type] of the
+  # interrupted query; a different filter discards the resume position), boundary_keys
+  # (id|modified of the last page when a 2.1 server without "next" is resumed by date)
+  # reset_generation: written by | taxii2reset added_after=...; a running poll that sees
+  #   it change (or the document deleted) stops without saving
   "last_run": float, "last_success": float|None, "last_status": "success"|"partial"|"error",
   "last_error": str|None, "last_hint": str|None,
   "objects_last_run": int, "objects_total": int, "pages_last_run": int,
@@ -296,7 +320,10 @@ update / delete_by_id) — create the service from session key with
 `splunklib.client.connect(token=session_key, owner="nobody", app=APP_NAME)`
 using `splunk.rest`'s management URI if available, else
 `scheme/host/port` from `splunk.clilib`/`inputs.metadata["server_uri"]`. Accept an
-explicit `service` too (custom search commands pass `self.service`).
+explicit `service` too. Custom search commands must NOT pass `self.service`: it
+is bound to the app the search runs in (e.g. `search`), where the KV store
+collection does not exist; they use `FeedCheckpoint(session_key=...,
+server_uri=searchinfo.splunkd_uri)` (owner nobody, app TA-taxii2).
 
 ## feed_runner.py — public interface
 
@@ -311,19 +338,37 @@ Algorithm:
 1. Load state. Resolve API root (`resolve_api_root`) and collection
    (`resolve_collection`) — check `can_read`; if false → error with hint.
 2. If state's api_root/collection_id differ from resolved (feed was edited),
-   reset `added_after`/`next_token`.
+   reset `added_after` and the resume fields. The API root is stored (and
+   indexed) redacted (`redact_url`).
 3. `added_after` = state value, else if `initial_lookback` > 0:
    now − lookback days formatted, else None.
-4. Iterate pages (`next_token` resume when present). For each object:
-   `stix.enrich`, write event (`json.dumps(sort_keys=False, separators=(",",":"))`),
-   time = `stix.event_time`. Skip `bundle` wrappers, write their contents.
-5. After each page persist checkpoint (`added_after` = page.date_added_last if
-   newer, `next_token`), so a crash mid-run doesn't re-ingest everything.
+4. Resume an interrupted pagination when one is stored: 2.1 `next_token` with
+   `next_token_added_after`, 2.0 `range_offset` with `range_added_after` — only
+   when `resume_types` equals the current object type filter (else discarded,
+   `action=resume status=token_discarded reason=filters_changed`). A rejected 2.1
+   token falls back to `added_after` (an inclusive cursor, see 5). For each
+   object: `stix.enrich`, write event (`json.dumps(sort_keys=False,
+   separators=(",",":"))`), time = `stix.event_time`. Skip `bundle` wrappers,
+   write their contents; skip `boundary_keys` objects (date-resumed 2.1).
+5. After each page persist the checkpoint. Page with `more`: store the resume
+   position and set `added_after` to 1 ms before the page's date_added_last
+   (never past a date that unread objects may share — `added_after` is
+   exclusive). Page without `more` (query read to the end): commit the latest
+   date_added_last seen and clear the resume fields. Never use STIX `modified`.
+   If a complete run received objects but the server reported no date added at
+   all, set `added_after` to the request time of the run's first page (server
+   `Date` header, else local start − 300 s) and log a WARN.
 6. Stop when no more pages or `max_objects_per_run` reached (status `partial`
-   only when stopped by the cap with `more` still true).
+   when stopped by the cap with `more` still true, or when the client stopped
+   paging although the server said `more`).
 7. On TaxiiError/other exception: state last_status `error`, last_error,
-   last_hint; keep previous `added_after`. Log with `logger.error` using
-   key=value pairs: `feed=... action=poll status=error http_status=... error="..." hint="..."`.
+   last_hint; keep previous `added_after` / resume position. Non-TaxiiError
+   exceptions are recorded by class name only (their text can contain
+   secrets). Log with `logger.error` using key=value pairs:
+   `feed=... action=poll status=error http_status=... error="..." hint="..."`.
+7b. Before every save the stored document is re-read; if `| taxii2reset`
+   deleted it or changed `reset_generation`, the run stops without saving
+   (`action=abort reason=checkpoint_reset`).
 8. Always log a summary line: `feed=<name> action=poll status=<s> objects=<n> pages=<p>
    duration_ms=<d> added_after=<x> taxii_version=<v> collection=<id>`.
 
@@ -365,8 +410,16 @@ All generating commands (`@Configuration(type="reporting")` not needed —
 | `taxii2fetch` | `feed=` or (`url`,`account`,`collection`,`api_root`); `limit=10` (max 1000); `added_after=` ; `types=` | one row per STIX object, `_raw` = JSON, plus `type`, `id`, `name`, `created`, `modified`, `pattern`, observables. Does NOT touch checkpoints or index anything. |
 | `taxii2reset` | `feed=<name>` required, `added_after=` optional | deletes (or sets) the checkpoint; returns the old + new state. |
 
-`taxii2reset` and the commands that read credentials require the caller to have
-`list_storage_passwords`; document in searchbnf. Errors are surfaced with
+`taxii2test`, `taxii2discover`, `taxii2collections`, `taxii2fetch` and
+`taxii2reset` require the caller to have `list_storage_passwords`: checked in
+code (`CommandSupport.require_capability`, via
+`/services/authentication/current-context`, fail closed) before any network
+access — also for `url=` without `account=` (SSRF) — and restricted to
+admin/sc_admin in `metadata/default.meta`; all five are `is_risky = true` in
+commands.conf. Credential scope: `account=` is refused with `feed=`; `url=` +
+`account=` requires a configured feed with that credential on the same
+scheme/host/port; `feed=` must match `^[A-Za-z]\w*$`. Unexpected exceptions are
+shown by class name only. Errors are surfaced with
 `self.error_exit(...)`/`self.write_error` with the hint.
 
 ## Knowledge objects
@@ -388,13 +441,17 @@ All generating commands (`@Configuration(type="reporting")` not needed —
 * `transforms.conf`: `ta_taxii2_intel_lookup` (external_type = kvstore,
   collection = ta_taxii2_intel, fields_list = ...).
 * `savedsearches.conf`: `TAXII2 - Build Intel Lookup` (disabled by default,
-  hourly, outputs latest non-revoked indicators' observables to the KV lookup);
+  hourly, outputs the latest version per (feed, stix_id) of non-revoked indicators'
+  observables to the KV lookup; a missing `revoked` counts as false (`isnull(revoked) OR
+  ...`); ip/domain/file_hash/email values are lower-cased because the KV store only
+  matches case-insensitively against lower-case stored data);
   `TAXII2 - Feed Errors` (disabled alert on `index=_internal` log errors).
 * Dashboards (Simple XML, `version="1.1"`, no custom JS):
   * `taxii2_overview`: objects by feed / type over time, top observables, latest indicators.
   * `taxii2_troubleshooting`: `| taxii2feeds` health table, form inputs (feed dropdown populated
-    by `| taxii2feeds | fields name`) + button-less submit running `| taxii2test feed=$feed$`,
-    collection browser (`| taxii2collections feed=$feed$`), sample objects (`| taxii2fetch`),
+    by `| taxii2feeds | fields name`) + button-less submit running `| taxii2test feed=$feed|s$`,
+    collection browser (`| taxii2collections feed=$feed|s$`), sample objects (`| taxii2fetch`);
+    the token is always inserted with the `|s` filter (no SPL injection from `form.feed`),
     internal errors from `index=_internal source=*ta_taxii2*` and modular input exits
     (`index=_internal sourcetype=splunkd component=ExecProcessor taxii2`), ingestion volume.
 * Logs: solnlib logger name `ta_taxii2_taxii2_feed` →

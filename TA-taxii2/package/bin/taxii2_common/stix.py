@@ -947,12 +947,13 @@ def enrich(obj, feed_meta):
     The block contains those values (``weight`` as int) and, for
     ``indicator`` objects whose ``pattern_type`` is missing or ``stix``, the
     observable lists from :func:`extract_observables` (only non-empty keys).
+    The block is the first key of the returned dict (and hence of the JSON
+    event) so that it stays inside Splunk's JSON auto-extraction window.
     The original object is never modified.
     """
     if not isinstance(obj, dict):
         raise TypeError("STIX object must be a dict, got %s" % type(obj).__name__)
     meta = feed_meta if isinstance(feed_meta, dict) else {}
-    out = dict(obj)
 
     feed_name = meta.get("feed")
     if feed_name in (None, ""):
@@ -978,5 +979,11 @@ def enrich(obj, feed_meta):
             if isinstance(pattern, str):
                 block.update(extract_observables(pattern))
 
-    out["x_splunk_taxii2"] = block
+    # The block is the FIRST key of the event: Splunk's search-time JSON
+    # extraction (KV_MODE=json) only reads the first limits.conf [spath]
+    # extraction_cutoff bytes (5000 by default) of _raw, and every normalised
+    # field (threat_feed, threat_ip, weight, ...) comes from this block, so it
+    # must not end up behind a long description / pattern / reference list.
+    out = {"x_splunk_taxii2": block}
+    out.update((k, v) for k, v in obj.items() if k != "x_splunk_taxii2")
     return out

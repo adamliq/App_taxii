@@ -9,9 +9,11 @@ Usage::
                  [use_proxy=<bool>] [sample=1]
 
 With ``feed=`` the configured feed is tested (``api_root``, ``collection``,
-``taxii_version``, ``account`` and ``use_proxy`` given on the command line
-override the stanza for this test only) and its checkpoint is reviewed. With
-``url=`` a server is tested ad hoc, e.g. before creating a feed.
+``taxii_version`` and ``use_proxy`` given on the command line override the
+stanza for this test only; ``account=`` is refused - the feed's own
+credential is used) and its checkpoint is reviewed. With ``url=`` a server is
+tested ad hoc, e.g. before creating a feed; ``account=`` is then only accepted
+for the host of a configured feed that uses that credential.
 
 Returns one row per check (see ``taxii2_common.diagnostics``): ``step``,
 ``check``, ``status`` (PASS / WARN / FAIL / SKIP), ``duration_ms``,
@@ -73,8 +75,6 @@ class Taxii2TestCommand(CommandSupport, GeneratingCommand):
 
     def _diagnose(self):
         """Return ``(feed_name, url, rows)``; raises UsageError on bad options."""
-        from taxii2_common import checkpoint  # lazy: needs Splunk libraries
-
         try:
             feed_name, feed = self.load_target()
         except UsageError:
@@ -90,7 +90,7 @@ class Taxii2TestCommand(CommandSupport, GeneratingCommand):
         state = None
         if feed_name:
             try:
-                state = checkpoint.FeedCheckpoint(service=self.service).get(feed.get("name"))
+                state = self.checkpoint_store().get(feed.get("name"))
             except Exception as exc:  # noqa: BLE001 - the test still runs without it
                 self.write_warning("Could not read the feed checkpoint ({0}).".format(
                     exc.__class__.__name__))

@@ -139,6 +139,9 @@ class Env(object):
         monkeypatch.setattr(config, "get_proxy", lambda session_key: {})
         monkeypatch.setattr(config, "get_log_level", lambda session_key: "DEBUG")
         monkeypatch.setattr(config, "build_client", build_client)
+        self.capabilities = {"list_storage_passwords", "search"}
+        monkeypatch.setattr(config, "get_user_capabilities",
+                            lambda service: set(self.capabilities))
         monkeypatch.setattr(checkpoint, "FeedCheckpoint",
                             lambda session_key=None, service=None, **kw: self.store)
 
@@ -497,7 +500,8 @@ def test_taxii2fetch_errors(env21):
     assert "not readable" in info.value.message
 
     with pytest.raises(Exit) as info:
-        run(make_command("taxii2fetch", feed="beta", account="acct"))
+        run(make_command("taxii2fetch", url=env21.srv.discovery_url, account="acct",
+                         collection="Nope"))
     assert "Available collections" in info.value.message
 
 
@@ -580,3 +584,143 @@ def test_logger_falls_back_without_splunk(monkeypatch):
     logger = cmd.taxii_logger
     assert logger.name == "ta_taxii2_commands"
     assert logger.level == logging.WARNING
+
+
+# --------------------------------------------------------------------------
+# Authorization and credential scoping
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("module_name,options", [
+    ("taxii2test", {"url": "https://10.0.0.5:8443/"}),
+    ("taxii2discover", {"url": "https://10.0.0.5:8443/"}),
+    ("taxii2collections", {"url": "https://10.0.0.5:8443/"}),
+    ("taxii2fetch", {"url": "https://127.0.0.1:8089/services/", "collection": "x"}),
+    ("taxii2reset", {"feed": "alpha"}),
+])
+def test_commands_require_list_storage_passwords(env21, module_name, options):
+    env21.capabilities = {"search"}  # e.g. the 'user' role
+    env21.srv.clear_requests()
+    with pytest.raises(Exit) as info:
+        run(make_command(module_name, **options))
+    assert "list_storage_passwords" in info.value.message
+    assert env21.build_calls == [] and env21.srv.requests == []
+
+
+def test_capability_lookup_failure_fails_closed(env21, monkeypatch):
+    def broken(service):
+        raise RuntimeError("no")
+    monkeypatch.setattr(config, "get_user_capabilities", broken)
+    with pytest.raises(Exit) as info:
+        run(make_command("taxii2discover", url=env21.srv.discovery_url))
+    assert "capabilit" in info.value.message
+
+
+def test_get_user_capabilities_parses_current_context():
+    body = json.dumps({"entry": [{"content": {"capabilities": [
+        "search", "list_storage_passwords"]}}]}).encode()
+
+    class Service(object):
+        def get(self, path, **kwargs):
+            assert path == "authentication/current-context"
+            return types.SimpleNamespace(body=types.SimpleNamespace(read=lambda: body))
+
+    assert config.get_user_capabilities(Service()) == {"search", "list_storage_passwords"}
+
+
+def test_account_cannot_be_combined_with_feed(env21):
+    for module_name in ("taxii2test", "taxii2discover", "taxii2collections", "taxii2fetch"):
+        with pytest.raises(Exit) as info:
+            run(make_command(module_name, feed="alpha", account="acct"))
+        assert "account= cannot be combined with feed=" in info.value.message
+    assert env21.build_calls == []
+
+
+def test_stored_credential_is_not_sent_to_another_host(env21):
+    with MockTaxiiServer(version="2.1", num_objects=1) as evil:
+        url = evil.discovery_url.replace("127.0.0.1", "localhost")
+        with pytest.raises(Exit) as info:
+            run(make_command("taxii2fetch", url=url, account="acct", collection="x"))
+        assert "not used by any configured feed" in info.value.message
+        rows = run(make_command("taxii2test", url=url, account="acct"))
+        assert rows[0]["status"] == "FAIL"
+        assert "not used by any configured feed" in rows[0]["detail"]
+        assert evil.requests == []
+        # api_root= pointing at another host is refused before any request
+        # carries the credential there.
+        rows = run(make_command("taxii2test", feed="alpha", api_root=evil.api_root_url.replace(
+            "127.0.0.1", "localhost")))
+        assert _statuses(rows)["api_root"] == "FAIL"
+        assert evil.requests == []
+
+
+@pytest.mark.parametrize("bad", ['alpha" api_root="https://evil.example/x/', "a b", "1abc",
+                                 "alpha|delete"])
+def test_feed_name_is_validated(env21, bad):
+    for module_name in ("taxii2test", "taxii2fetch", "taxii2reset"):
+        with pytest.raises(Exit) as info:
+            run(make_command(module_name, feed=bad))
+        assert "Invalid feed name" in info.value.message
+
+
+def test_commands_use_the_add_on_namespace_for_checkpoints(env21, monkeypatch):
+    calls = []
+
+    def factory(session_key=None, service=None, **kwargs):
+        calls.append({"session_key": session_key, "service": service, **kwargs})
+        return env21.store
+
+    monkeypatch.setattr(checkpoint, "FeedCheckpoint", factory)
+    cmd = make_command("taxii2feeds")
+    cmd._metadata.searchinfo.app = "search"
+    cmd._metadata.searchinfo.splunkd_uri = "https://127.0.0.1:8089"
+    run(cmd)
+    run(make_command("taxii2reset", feed="alpha"))
+    run(make_command("taxii2test", feed="alpha"))
+    assert len(calls) == 3
+    for call in calls:
+        # Never the search's own service (bound to the app the search runs in).
+        assert call["service"] is None and call["session_key"] == "session-key"
+    assert calls[0]["server_uri"] == "https://127.0.0.1:8089"
+
+
+def test_feed_checkpoint_connects_to_the_add_on_app(monkeypatch):
+    import inspect
+    from taxii2_common import APP_NAME
+    seen = {}
+
+    def fake_connect(session_key, server_uri=None, app=APP_NAME):
+        seen.update(session_key=session_key, server_uri=server_uri, app=app)
+        return types.SimpleNamespace(kvstore={})
+
+    default_app = inspect.signature(checkpoint.connect_service).parameters["app"].default
+    assert default_app == APP_NAME == "TA-taxii2"
+    monkeypatch.setattr(checkpoint, "connect_service", fake_connect)
+    checkpoint.FeedCheckpoint(session_key="k", server_uri="https://h:8089").service
+    assert seen == {"session_key": "k", "server_uri": "https://h:8089", "app": "TA-taxii2"}
+
+
+def test_taxii2feeds_redacts_urls(env21):
+    env21.feeds[0]["url"] = "https://taxii.example.com/api1/?api_key=abc123"
+    env21.store.save("alpha", {"api_root": "https://taxii.example.com/api1/?token=abc123"})
+    rows = run(make_command("taxii2feeds", feed_name="alpha"))
+    assert "abc123" not in json.dumps(rows)
+
+
+def test_taxii2reset_rewind_sets_reset_generation(env21):
+    env21.store.save("alpha", STATE)
+    cmd = make_command("taxii2reset", feed="alpha", added_after="2024-01-01T00:00:00Z")
+    run(cmd)
+    assert env21.store.docs["alpha"]["reset_generation"]
+    assert any("polling" in m for m in cmd.warnings.messages)
+
+
+def test_unexpected_error_text_is_not_shown(env21, monkeypatch):
+    secret = "SuperSecretToken"
+
+    def boom(session_key, feed, logger=None):
+        raise ValueError("Invalid header value b'Bearer {0}\\n'".format(secret))
+    monkeypatch.setattr(config, "build_client", boom)
+    with pytest.raises(Exit) as info:
+        run(make_command("taxii2discover", feed="alpha"))
+    assert secret not in info.value.message
+    assert "ValueError" in info.value.message
