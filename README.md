@@ -25,7 +25,7 @@ Design details: [`docs/DESIGN.md`](docs/DESIGN.md).
 
 1. [Install on Splunk Cloud](#1-install-on-splunk-cloud)
 2. [Create credentials](#2-create-credentials)
-3. [Create feeds](#3-create-feeds)
+3. [Create feeds](#3-create-feeds) ([UI walkthrough with screenshots](#creating-a-feed-in-the-ui))
 4. [Proxy and logging](#4-proxy-and-logging)
 5. [REST API for automation](#5-rest-api-for-automation)
 6. [Searching the data](#6-searching-the-data)
@@ -89,6 +89,7 @@ On-premises Splunk Enterprise: install the same package with
 | Field | Description |
 |---|---|
 | Name | Unique name (letters, digits, `_`; starts with a letter). Feeds refer to it. |
+| TAXII server URL | **Required.** The `https://` Discovery (or API root) URL of the server this credential is for. The credential is only ever sent to this server (same scheme, host and port) or to the server of a feed that uses it — the feed form's lookups, the save-time check and `\| taxii2test url=… account=…` refuse any other host. |
 | Authentication type | `Username / password (HTTP Basic)`, `API key header`, `Bearer token`, or `None` (anonymous / client certificate only). |
 | Username / Password | For Basic auth. Password is **encrypted** (storage/passwords). |
 | API key header name | Header that carries the key for *API key header* (default `X-API-Key`). |
@@ -97,23 +98,78 @@ On-premises Splunk Enterprise: install the same package with
 | Client private key (PEM) | Optional unencrypted private key for the certificate (**encrypted**). |
 | Additional trusted CA certificates (PEM) | Optional CA(s) for servers using a private PKI. Added to the default trust store; verification can **not** be disabled. |
 
+The mutual-TLS and private-CA fields are in the collapsed *Client certificate and
+private CA (optional)* section. After saving, go to *Inputs → Add TAXII 2 Feed* and
+select the credential (§3).
+
 Encrypted fields are stored under the realm
 `__REST_CREDENTIAL__#TA-taxii2#configs/conf-ta_taxii2_account` and appear as
 `******` in the UI, the REST API and `ta_taxii2_account.conf`.
 
 ## 3. Create feeds
 
-*Inputs → Create New Input → TAXII 2 Feed.*
+*Inputs → Add TAXII 2 Feed.* The form is a guided flow, like the TAXII feed editor
+of the ES Threat Intelligence Framework: the add-on asks the TAXII server itself for
+the choices, so you pick the API root and the collection from lists instead of
+typing ids.
+
+1. **Feed** — enter a name (and optional description).
+2. **Connection** — select the **Credential** created in §2 (blank = anonymous),
+   **paste** the server's Discovery URL (or an API root URL) — it must be on the
+   credential's *TAXII server URL* host — and set *TAXII version*
+   / *Use proxy* if needed.
+3. **Collection** — as soon as the URL is complete, the **API root** list is read
+   from the server with the selected credential (`Title — URL (default)`); pick one
+   or leave it blank for the server default. The **Collection** list then shows the
+   collections of that API root as `Title (id)`; collections the credential cannot
+   read are marked `— no read access`. Both fields also accept a typed value (an API
+   root URL, last path segment or title, a collection id or title) when the server
+   cannot be reached from Splunk or you prefer to type it.
+4. **Polling** / **Advanced polling** / **Threat intelligence** — interval, index,
+   lookback, page size, weight, … (defaults as in TIF).
+5. **Add** — before the feed is saved, Splunk connects to the server and resolves
+   the API root and the collection exactly as the poller will (10 s timeout, no
+   retries). If that fails, or the collection is not readable, the form shows the
+   TAXII error and a hint (for example *401: check the user name / password*,
+   *Available collections: …*) and nothing is saved. Tick **Save without verifying
+   the connection** to save anyway (the box is not stored); check the feed later with
+   `| taxii2test feed=<name>`.
+
+Notes:
+
+* Lists are refreshed whenever the URL, credential, TAXII version, proxy setting or
+  API root changes. Only changing the **URL** clears the chosen API root and
+  collection (the lists then belong to another server); changing the credential,
+  the TAXII version or *Use proxy* keeps both values. Choosing another API root
+  clears the collection.
+* Pasting the URL is better than typing it: every keystroke of a complete-looking
+  URL triggers a lookup, and a lookup that fails shows a short error message.
+  Likewise, typing into **API root** refreshes the collection list on each
+  keystroke; a partly typed name simply lists no collections (no error) until it
+  matches a listed API root (by URL or last path segment, e.g. `api1`). A typed
+  API root title is accepted on save but lists no collections.
+* The collection list always follows the API root that will be saved: after a URL
+  change the (now blank) API root means the new server's default, and an API root
+  URL that the current discovery document does not list is not used for the list.
+* Editing a feed and saving it with a blank API root while the URL is unchanged is
+  refused when the feed had an API root (blank means "the server default", which
+  could silently switch the feed to another API root); choose the entry marked
+  `(default)` to use the default explicitly.
+* The lookups and the save-time check need the `list_storage_passwords` capability
+  (they decrypt the credential): `admin` / `sc_admin` have it. Without it the lists
+  stay empty (type the values) and the save-time check is skipped.
+* Enabling / disabling a feed from the table never contacts the server; editing a
+  feed verifies it again (unless the feed is disabled).
 
 | Field | Default | Description |
 |---|---|---|
 | Name | | Unique feed name. Events get `source=taxii2://<name>`; it is also the checkpoint key. |
 | Description | | Free text. |
 | TAXII URL | | `https://` **Discovery URL** (e.g. `https://taxii.example.com/taxii2/`) **or** **API Root URL** (e.g. `https://taxii.example.com/api1/`). Auto-detected. A user name / password in the URL (`https://user:pass@host/`) is refused: it would be stored in plain text — use a credential. |
-| API root | blank | Only for discovery URLs: API root URL or title. Blank = server `default`, else the first listed. An API root URL that the discovery document does not list must be on the same host (scheme, host, port) as the discovery URL — the credential is never sent to another host. |
-| Collection | | Collection **id or title**. Use `\| taxii2collections` to list them. |
+| API root | blank | Dropdown read from the server (stores the API root URL), or type an API root URL, last path segment or title. Only used for discovery URLs. Blank = server `default`, else the first listed. An API root URL that the discovery document does not list must be on the same host (scheme, host, port) as the discovery URL — the credential is never sent to another host. |
+| Collection | | Dropdown read from the server (stores the collection **id**), or type an id or title (as TIF does). `\| taxii2collections` lists them too. |
 | TAXII version | Auto-detect | `auto` negotiates 2.1, falls back to 2.0. Force `2.1` or `2.0` if a server misbehaves. |
-| Credential | blank | From §2. Blank = anonymous. |
+| Credential | blank | From §2. Blank = anonymous. The URL must be on the credential's *TAXII server URL* host (or on the host of another feed using the credential). |
 | Interval | 3600 | Seconds between polls (60–86400). |
 | Index | default | Destination index. |
 | Initial lookback (days) | 30 | History requested on first poll (`added_after = now - N days`). `0` = everything. |
@@ -123,9 +179,78 @@ Encrypted fields are stored under the realm
 | HTTP timeout (seconds) | 60 | Per request (5–600). |
 | Weight | 60 | 1–100, as in TIF; written into each event (`x_splunk_taxii2.weight`). |
 | Threat category | blank | Optional label written into each event. |
-| Use proxy | off | Use the proxy from *Configuration → Proxy*. |
+| Use proxy | off | Use the proxy from *Configuration → Proxy* (also for the form's lookups and save-time check). |
+| Save without verifying the connection | off | Form only, never stored: skip the save-time check. |
 
-Before enabling a new feed, validate it:
+### Creating a feed in the UI
+
+These screenshots come from a real Splunk Enterprise 9.4 container and a mock
+TAXII 2.1 server served over HTTPS by a private test CA (see [`e2e/`](e2e/README.md),
+`node e2e/ui_create.js --reset`).
+
+**1. Credentials.** *Configuration → Credentials → Add*. The add-on has no
+credentials yet:
+
+![Credentials tab](docs/screenshots/01_credentials.png)
+
+**2. New credential.** Choose the authentication type, then enter the user name
+and password. The password goes straight into Splunk's credential manager. A server
+signed by a private CA needs that CA's PEM under *Client certificate and private CA
+(optional)*; TLS verification is always on.
+
+![Add Credential dialog](docs/screenshots/02_new_credential.png)
+
+**3. Inputs.** *Inputs → Create New Input*. The page description links to the
+Credentials tab and the troubleshooting dashboard:
+
+![Empty inputs page](docs/screenshots/03_inputs_empty.png)
+
+**4. Connection.** Enter a name, select the credential and **paste** the Discovery
+URL (or an API root URL):
+
+![Add TAXII 2 Feed: connection](docs/screenshots/04_new_feed_form.png)
+
+**5. API root and collection.** Both lists are read live from the server with the
+selected credential. The API root is shown as `Title — URL (default)` and the
+collections as `Title (id)`. Collections the credential cannot read are marked
+`— no read access`.
+
+![Collection dropdown read from the server](docs/screenshots/05_collection_dropdown.png)
+
+**6. Verified on save.** On *Add*, Splunk resolves the API root and the collection
+exactly as the poller will. If that fails, the form keeps your input and shows the
+TAXII error and a hint. Here the unreadable collection was picked; a wrong password
+gives *HTTP 401 … Authentication failed. Check the credential …*, and an unknown
+collection lists the available ones. Fix the setting, or tick *Save without
+verifying the connection*.
+
+![Verify-on-save error](docs/screenshots/09_verify_error.png)
+
+**7. Saved.** After the readable collection is picked, the feed saves and polls
+straight away:
+
+![Inputs list with the new feed](docs/screenshots/06_inputs_list.png)
+
+**8. Edit.** The edit form shows the stored API root and collection with their
+live labels, and an *Update* is verified again:
+
+![Update TAXII 2 Feed](docs/screenshots/10_edit_feed.png)
+
+**9. Troubleshooting.** The *TAXII 2 Troubleshooting* dashboard shows feed health
+and the step-by-step `| taxii2test`. Its live panels (`taxii2test`,
+`taxii2discover`, `taxii2collections`, `taxii2fetch`) contact the TAXII server, and
+the commands are flagged `is_risky`. Splunk therefore holds each of these panels
+back with *Action required* until you click the warning and then **Run Query
+Anyway**.
+
+![Troubleshooting dashboard](docs/screenshots/07_troubleshooting.png)
+
+**10. Overview.** The *TAXII 2 Overview* dashboard shows the ingested STIX objects.
+The counts here include the harness's repeated runs.
+
+![Overview dashboard](docs/screenshots/08_overview.png)
+
+For a full step-by-step check (DNS, TLS, authentication, sample objects), run:
 
 ```spl
 | taxii2test feed=my_feed
@@ -164,6 +289,8 @@ AUTH="Authorization: Bearer $SPLUNK_TOKEN"
 | `$APP/ta_taxii2_taxii2_feed/<name>` | | Read / update / delete / enable / disable one feed |
 | `$APP/ta_taxii2_settings/proxy` | `ta_taxii2_settings.conf` `[proxy]` | Proxy settings |
 | `$APP/ta_taxii2_settings/logging` | `ta_taxii2_settings.conf` `[logging]` | Log level |
+| `$APP/ta_taxii2_api_roots` (GET) | — | API roots of a server (used by the feed form) |
+| `$APP/ta_taxii2_collections` (GET) | — | Collections of an API root (used by the feed form) |
 
 Add `output_mode=json` to every call to get JSON. Encrypted fields are returned as
 `******`; to keep an existing secret on update, simply omit the field.
@@ -175,6 +302,7 @@ Add `output_mode=json` to every call to get JSON. Encrypted fields are returned 
 curl -s -H "$AUTH" "$APP/ta_taxii2_account" \
   -d output_mode=json \
   --data-urlencode name=vendor_x \
+  --data-urlencode server_url=https://taxii.vendor-x.example/taxii2/ \
   -d auth_type=basic \
   --data-urlencode username=svc_splunk \
   --data-urlencode password@/run/secrets/vendor_x_password
@@ -182,11 +310,13 @@ curl -s -H "$AUTH" "$APP/ta_taxii2_account" \
 # Bearer token credential
 curl -s -H "$AUTH" "$APP/ta_taxii2_account" -d output_mode=json \
   --data-urlencode name=vendor_y -d auth_type=bearer \
+  --data-urlencode server_url=https://taxii.vendor-y.example/taxii2/ \
   --data-urlencode api_key@/run/secrets/vendor_y_token
 
 # API-key-header credential with mutual TLS and a private CA
 curl -s -H "$AUTH" "$APP/ta_taxii2_account" -d output_mode=json \
   --data-urlencode name=isac -d auth_type=api_key \
+  --data-urlencode server_url=https://taxii.isac.example/taxii2/ \
   --data-urlencode api_key_header=X-API-Key \
   --data-urlencode api_key@/run/secrets/isac_key \
   --data-urlencode client_cert_pem@client.crt \
@@ -226,6 +356,10 @@ curl -s -H "$AUTH" "$APP/ta_taxii2_taxii2_feed" -d output_mode=json \
 curl -s -H "$AUTH" "$APP/ta_taxii2_taxii2_feed?output_mode=json&count=0"
 curl -s -H "$AUTH" "$APP/ta_taxii2_taxii2_feed/vendor_x_indicators?output_mode=json"
 
+# Creating or editing a feed first resolves its API root + collection on the TAXII
+# server and answers HTTP 400 with the error and hint when that fails. Add
+# -d skip_verification=1 to save without the check (the flag is not stored).
+
 # Update (only the fields you send are changed)
 curl -s -H "$AUTH" "$APP/ta_taxii2_taxii2_feed/vendor_x_indicators" \
   -d output_mode=json -d interval=1800 -d weight=80
@@ -237,6 +371,29 @@ curl -s -H "$AUTH" "$APP/ta_taxii2_taxii2_feed/vendor_x_indicators" -d output_mo
 # Delete (the KV store checkpoint is kept; clear it with | taxii2reset)
 curl -s -H "$AUTH" -X DELETE "$APP/ta_taxii2_taxii2_feed/vendor_x_indicators?output_mode=json"
 ```
+
+### Listing API roots and collections (the form's lookups)
+
+Read-only; they require `list_storage_passwords`, decrypt the named credential
+internally and never return it. Query parameters: `url` (required), `account`,
+`taxii_version` (`auto` / `2.0` / `2.1`), `use_proxy` (`0` / `1`) and, for
+collections, `api_root` (blank = server default).
+
+```bash
+curl -s -G -H "$AUTH" "$APP/ta_taxii2_api_roots" -d output_mode=json \
+  --data-urlencode url=https://taxii.vendor-x.example/taxii2/ -d account=vendor_x
+# entry[].content: label ("Title — URL (default)"), value (API root URL), url,
+#                  title, is_default (1/0), kind (api_root | url_is_api_root)
+
+curl -s -G -H "$AUTH" "$APP/ta_taxii2_collections" -d output_mode=json \
+  --data-urlencode url=https://taxii.vendor-x.example/taxii2/ -d account=vendor_x \
+  --data-urlencode api_root=https://taxii.vendor-x.example/api1/
+# entry[].content: label ("Title (id)" [+ " — no read access"]), value (id), id,
+#                  title, can_read (1/0), can_write (1/0), api_root
+```
+
+An incomplete URL returns no entries; a server error returns HTTP 400 with the
+TAXII error and hint.
 
 ### Proxy and logging
 
@@ -298,7 +455,7 @@ Start with the **TAXII 2 Troubleshooting** dashboard, or run the commands direct
 | `\| taxii2feeds` | One row per feed: configuration (no secrets), checkpoint state, `health` = `ok` / `stale` (no success for 3 × interval) / `error` / `never_run`, `last_error`, `last_hint`. |
 | `\| taxii2feeds name=my_feed` | Same, one feed. |
 | `\| taxii2test feed=my_feed` | Step-by-step diagnostic: `configuration`, `dns`, `tls` (protocol, cipher, certificate subject/issuer/expiry), `discovery`, `api_root`, `authentication`, `collections`, `collection`, `objects`, `checkpoint`. Each row has `status` (PASS/WARN/FAIL/SKIP), `detail` and `remediation`. |
-| `\| taxii2test url=https://taxii.example.com/taxii2/ account=vendor_x collection="Indicators"` | Test a server **before** creating a feed (`api_root=`, `taxii_version=`, `use_proxy=t`, `sample=` also accepted). A stored credential (`account=`) is only accepted for a URL on the host of a configured feed that uses it; without `account=` the request is anonymous. With `feed=`, `account=` is refused (the feed's own credential is used); `api_root=`, `collection=`, `taxii_version=`, `use_proxy=` override the feed for this test. |
+| `\| taxii2test url=https://taxii.example.com/taxii2/ account=vendor_x collection="Indicators"` | Test a server **before** creating a feed (`api_root=`, `taxii_version=`, `use_proxy=t`, `sample=` also accepted). A stored credential (`account=`) is only accepted for a URL on the credential's *TAXII server URL* host or on the host of a configured feed that uses it; without `account=` the request is anonymous. With `feed=`, `account=` is refused (the feed's own credential is used); `api_root=`, `collection=`, `taxii_version=`, `use_proxy=` override the feed for this test. |
 | `\| taxii2discover url=https://taxii.example.com/taxii2/ account=vendor_x` | List API roots (title, versions, max_content_length, default). |
 | `\| taxii2collections feed=my_feed` | List collections (id, title, can_read, can_write, media types). Also `url=… account=… api_root=…`. |
 | `\| taxii2fetch feed=my_feed limit=10` | Fetch sample objects live (no indexing, no checkpoint change). Options: `added_after=`, `types=`, `limit=` (max 1000). |
@@ -319,6 +476,7 @@ index=_internal source=*ta_taxii2_taxii2_feed.log status=error
 | table _time feed http_status error hint
 
 index=_internal source=*ta_taxii2_commands.log
+index=_internal source=*ta_taxii2_rest.log            (form lookups, save-time checks)
 index=_internal sourcetype=splunkd component=ExecProcessor taxii2
 ```
 
@@ -337,6 +495,8 @@ Common problems:
 | `collection` FAIL | Collection id/title not found — the row lists available titles; or `can_read=false`. |
 | 406 / 415 | Version mismatch — set *TAXII version* to `2.0` or `2.1` explicitly. |
 | `dns` FAIL / timeouts | Egress blocked from Splunk Cloud → use a proxy, or ask Splunk Cloud support to allow the destination. |
+| Saving a feed fails with *Could not verify the TAXII feed: …* | The save-time check could not resolve the API root / collection; the message carries the TAXII error and hint. Fix the setting, or tick *Save without verifying the connection*. |
+| API root / Collection list stays empty | URL incomplete, server unreachable from Splunk (see the error message), or you lack `list_storage_passwords`. Type the value, or check `index=_internal source=*ta_taxii2_rest.log`. |
 | Feed `stale` | Input disabled, or errors on every run — check `last_error` / `last_hint` in `\| taxii2feeds`. |
 | No new data but `status=success objects=0` | Nothing new since the checkpoint; use `\| taxii2fetch feed=… added_after=…` to compare, or `\| taxii2reset` to re-ingest. |
 | WARN `action=high_water_mark … no X-TAXII-Date-Added-Last header` | The server reports no date added (neither header nor `date_added` in objects). The add-on then moves the high-water mark to the request time of the last complete poll (server `Date` header, else local time − 5 min), never to the STIX `modified` time; a small overlap (duplicates) is possible. |
@@ -434,14 +594,27 @@ docs/DESIGN.md                design specification
 * Feed URLs with a user name / password are refused; URLs shown by `| taxii2feeds`
   and stored in the checkpoint / events are redacted (credential-like query
   parameters masked).
-* A stored credential is only sent to its feed's server: `account=` cannot be
-  combined with `feed=`, `url=` + `account=` must point at the host of a feed using
-  that credential, and an API root on another host than the discovery URL is refused
-  unless the discovery document lists it.
+* A stored credential is only sent to its own server: `account=` cannot be
+  combined with `feed=`; `url=` + `account=`, the form's lookups and the save-time
+  check accept a URL only on the credential's *TAXII server URL* host or on the host
+  of a feed using that credential (same scheme, host and port); and an API root on
+  another host than the discovery URL is refused unless the discovery document lists
+  it.
 * The diagnostic commands require `list_storage_passwords`, are limited to
   `admin` / `sc_admin` and are flagged `is_risky`; the troubleshooting dashboard
   escapes the `feed` token (`$feed|s$`).
-* Secrets are never logged and never returned by the search commands.
+* The feed form's lookup endpoints (`ta_taxii2_api_roots`, `ta_taxii2_collections`)
+  require `list_storage_passwords` (restmap.conf and an in-code check that fails
+  closed), are read-only, use a 10 s timeout without retries and return only URLs,
+  titles, ids and flags. They are GET requests, which Splunk Web does not protect
+  with its CSRF form key, so they never trust the request: a stored credential is
+  used only when the URL is on that credential's own server (see above), checked
+  against the stored configuration before any outbound request (HTTP 400
+  otherwise). A forged link can therefore at most make the credential's own server
+  list its API roots. The save-time check uses the same rules and is skipped for
+  callers without the capability.
+* Secrets are never logged and never returned by the search commands or REST
+  handlers.
 
 ## License
 

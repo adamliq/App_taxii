@@ -44,13 +44,16 @@ from . import (
     SETTINGS_CONF,
     SETTINGS_REALM,
 )
-from .client import TaxiiAuth, TaxiiClient, TaxiiError, redact_url
+from .client import TaxiiAuth, TaxiiClient, TaxiiError, redact_url, same_origin
 
 __all__ = [
     "ACCOUNT_FIELDS",
     "ACCOUNT_SECRET_FIELDS",
     "NUMERIC_FIELDS",
     "get_account",
+    "credential_servers",
+    "check_account_for_url",
+    "check_account_binding",
     "get_proxy",
     "get_log_level",
     "build_proxy_url",
@@ -68,6 +71,7 @@ _LOG = logging.getLogger(__name__)
 
 # Fields of a credential stanza (Configuration > Credentials).
 ACCOUNT_FIELDS = (
+    "server_url",
     "auth_type",
     "username",
     "password",
@@ -227,6 +231,72 @@ def get_account(session_key, name):
                      "running the input needs the list_storage_passwords capability.",
             )
     return account
+
+
+# ---------------------------------------------------------------------------
+# Credential binding: a stored credential is only sent to "its" server
+# ---------------------------------------------------------------------------
+
+def credential_servers(account_name, feeds, account=None):
+    """URLs whose server (scheme, host, port) may receive credential
+    ``account_name``: the credential's own TAXII server URL (``server_url``
+    from Configuration > Credentials) and the URL of every configured feed
+    that uses the credential."""
+    urls = []
+    bound = _clean((account or {}).get("server_url"))
+    if bound:
+        urls.append(bound)
+    for feed in feeds or []:
+        if _clean(feed.get("account")) == account_name and _clean(feed.get("url")):
+            urls.append(_clean(feed.get("url")))
+    return urls
+
+
+def check_account_for_url(url, account_name, feeds, account=None):
+    """Refuse to send credential ``account_name`` to the server of ``url``
+    unless :func:`credential_servers` names that server (same scheme, host
+    and port).  Raises :class:`TaxiiError`; no-op for anonymous access.
+
+    Shared by the form's lookups, verify-on-save and the search commands
+    (``url=... account=...``): whatever a request asks for, a stored secret
+    only ever goes to a server the credential was configured for.
+    """
+    account_name = _clean(account_name)
+    if not account_name:
+        return
+    for allowed in credential_servers(account_name, feeds, account):
+        if same_origin(allowed, url):
+            return
+    raise TaxiiError(
+        "Credential '{0}' is not configured for {1}: that is not the credential's TAXII "
+        "server and it is not used by any configured feed on that server".format(
+            account_name, redact_url(url)),
+        hint="A stored credential is only sent to its own TAXII server (the "
+             "credential's 'TAXII server URL' in Configuration > Credentials) or to "
+             "the server of a feed that uses it. Use a URL on that server, or edit the "
+             "credential's TAXII server URL.")
+
+
+def list_feeds_for_session(session_key):
+    """:func:`list_feeds` for code that only holds a splunkd session key
+    (REST handlers)."""
+    from solnlib.splunk_rest_client import SplunkRestClient  # lazy
+
+    return list_feeds(SplunkRestClient(session_key, APP_NAME, owner="nobody"))
+
+
+def check_account_binding(session_key, url, account_name, feeds_reader=None):
+    """:func:`check_account_for_url` with the credential and the feeds read
+    from splunkd.  The feeds are only read when the credential's own TAXII
+    server URL does not match.  Raises :class:`TaxiiError`."""
+    account_name = _clean(account_name)
+    if not account_name:
+        return
+    account = get_account(session_key, account_name)
+    if same_origin(account.get("server_url"), url):
+        return
+    feeds = (feeds_reader or list_feeds_for_session)(session_key)
+    check_account_for_url(url, account_name, feeds, account)
 
 
 def get_proxy(session_key):

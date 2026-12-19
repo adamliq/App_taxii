@@ -51,6 +51,11 @@ date_step_seconds   Seconds between consecutive date_added values of the
 relative_api_roots  Discovery lists API roots as relative references
                     (``/api1/`` and ``../api2``) instead of absolute URLs.
 no_default          Discovery has no ``default`` API root.
+redirects           ``{path: target_path}``: answer GETs of ``path`` with a
+                    301 to ``target_path`` on the same server.
+discovery_overrides ``{path: dict}``: serve ``dict`` as the discovery document
+                    at ``path`` (``{url}`` in string values / list items is
+                    replaced with the server URL).
 response_delay      Seconds to sleep before answering (timeout tests).
 ssl_context         ``ssl.SSLContext`` (server side) to serve https instead
                     of http.
@@ -202,7 +207,7 @@ class MockTaxiiServer(object):
                  always_status=None, omit_next=False, ignore_range=False,
                  omit_date_headers=False, relative_api_roots=False, no_default=False,
                  response_delay=0, ssl_context=None, host="127.0.0.1",
-                 date_step_seconds=60):
+                 date_step_seconds=60, redirects=None, discovery_overrides=None):
         if version not in ("2.0", "2.1", "both"):
             raise ValueError("version must be '2.0', '2.1' or 'both'")
         if auth not in ("none", "basic", "bearer", "api_key"):
@@ -224,6 +229,8 @@ class MockTaxiiServer(object):
         self.omit_date_headers = omit_date_headers
         self.relative_api_roots = relative_api_roots
         self.no_default = no_default
+        self.redirects = dict(redirects or {})
+        self.discovery_overrides = dict(discovery_overrides or {})
         self.response_delay = response_delay
         self.ssl_context = ssl_context
         self.host = host
@@ -546,6 +553,9 @@ class _TaxiiHandler(BaseHTTPRequestHandler):
                 headers["Retry-After"] = str(ra)
             self._error(status, "Injected failure", pref, headers)
             return
+        if path in mock.redirects:
+            self._send(301, b"", headers={"Location": mock.url + mock.redirects[path]})
+            return
         if not self._authorized():
             self._error(401, "Unauthorized", pref,
                         {"WWW-Authenticate": 'Basic realm="taxii"'})
@@ -562,6 +572,9 @@ class _TaxiiHandler(BaseHTTPRequestHandler):
 
         if not path.endswith("/"):
             self._error(404, "Not Found (TAXII URLs end with '/')", version)
+            return
+        if path in mock.discovery_overrides:
+            self._send(200, self._override(mock.discovery_overrides[path]), media)
             return
         if segments in (["taxii2"], ["taxii"]):
             self._send(200, self._discovery(), media)
@@ -617,6 +630,15 @@ class _TaxiiHandler(BaseHTTPRequestHandler):
         if not mock.no_default:
             doc["default"] = default
         return doc
+
+    def _override(self, doc):
+        def fill(value):
+            if isinstance(value, list):
+                return [fill(v) for v in value]
+            if isinstance(value, str):
+                return value.replace("{url}", self.mock.url)
+            return value
+        return dict((k, fill(v)) for k, v in doc.items())
 
     def _api_root(self, root):
         mock = self.mock

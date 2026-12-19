@@ -47,7 +47,7 @@ import time
 import urllib.parse as urllib_parse
 
 from . import TAXII_20, TAXII_21
-from .client import TaxiiError, ensure_trailing_slash, redact_url, same_origin
+from .client import TaxiiError, ensure_trailing_slash, redact_url
 
 __all__ = [
     "PASS", "WARN", "FAIL", "SKIP",
@@ -1062,17 +1062,12 @@ class CommandSupport(object):
         return feed_name, feed
 
     def _check_account_for_url(self, config, url, account):
-        """A stored credential may only be sent to the server of a feed that
-        is configured with it (same scheme, host and port)."""
-        for feed in config.list_feeds(self.service):
-            if (feed.get("account") or "") == account and same_origin(feed.get("url"), url):
-                return
-        raise TaxiiError(
-            "Credential '{0}' is not used by any configured feed on {1}".format(
-                account, redact_url(url)),
-            hint="A stored credential is only sent to the server of a feed that uses it. "
-                 "Use the URL (host) of such a feed, use feed=<name>, or test without "
-                 "account=.")
+        """A stored credential may only be sent to its own TAXII server or to
+        the server of a feed that is configured with it (same scheme, host and
+        port); see :func:`taxii2_common.config.check_account_for_url`."""
+        config.check_account_binding(
+            self.session_key, url, account,
+            feeds_reader=lambda _session_key: config.list_feeds(self.service))
 
     def make_client(self, feed):
         """Build the TaxiiClient for a feed dict (credentials decrypted by config)."""

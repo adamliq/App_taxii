@@ -20,6 +20,10 @@
                                 "field": "name"
                             },
                             {
+                                "label": "TAXII server",
+                                "field": "server_url"
+                            },
+                            {
                                 "label": "Auth type",
                                 "field": "auth_type",
                                 "mapping": {
@@ -41,7 +45,7 @@
                             "field": "name",
                             "label": "Name",
                             "required": true,
-                            "help": "A unique name for this credential, e.g. vendor_x_taxii. Feeds reference it by name.",
+                            "help": "A unique name, e.g. vendor_x_taxii. Feeds select the credential by this name.",
                             "validators": [
                                 {
                                     "type": "regex",
@@ -57,12 +61,32 @@
                             ]
                         },
                         {
+                            "type": "text",
+                            "field": "server_url",
+                            "label": "TAXII server URL",
+                            "required": true,
+                            "help": "The HTTPS Discovery or API root URL of the TAXII server this credential is for, e.g. https://taxii.example.com/taxii2/. The credential is only ever sent to this server (same host and port) or to the server of a feed that uses it.",
+                            "validators": [
+                                {
+                                    "type": "regex",
+                                    "pattern": "^https://[^\\s/@?#]+(/\\S*)?$",
+                                    "errorMsg": "TAXII server URL must start with https://, contain no spaces and no user name or password."
+                                },
+                                {
+                                    "type": "string",
+                                    "minLength": 9,
+                                    "maxLength": 2048,
+                                    "errorMsg": "TAXII server URL length must be between 9 and 2048."
+                                }
+                            ]
+                        },
+                        {
                             "type": "singleSelect",
                             "field": "auth_type",
                             "label": "Authentication type",
                             "required": true,
                             "defaultValue": "basic",
-                            "help": "How the TAXII server authenticates requests.",
+                            "help": "How the TAXII server authenticates requests (as in the ES Threat Intelligence Framework TAXII feed). Choose None for anonymous servers or client-certificate-only authentication.",
                             "validators": [
                                 {
                                     "type": "regex",
@@ -203,7 +227,7 @@
                             "field": "username",
                             "label": "Username",
                             "required": false,
-                            "help": "TAXII username (TIF: taxii_username).",
+                            "help": "TAXII user name (TIF: taxii_username).",
                             "validators": [
                                 {
                                     "type": "string",
@@ -235,7 +259,7 @@
                             "label": "API key header name",
                             "required": false,
                             "defaultValue": "X-API-Key",
-                            "help": "HTTP header that carries the API key, e.g. X-API-Key.",
+                            "help": "HTTP header that carries the API key, e.g. X-API-Key. Ask the TAXII provider which header it expects.",
                             "validators": [
                                 {
                                     "type": "regex",
@@ -317,6 +341,38 @@
                                     "maxLength": 262144,
                                     "errorMsg": "CA bundle must be at most 262144 characters."
                                 }
+                            ]
+                        }
+                    ],
+                    "warning": {
+                        "create": {
+                            "message": "Secrets (password, API key / token, client certificate and key) are stored encrypted in Splunk's credential manager (storage/passwords), never in a .conf file. Next: on the Inputs page click 'Add TAXII 2 Feed' and select this credential.",
+                            "alwaysDisplay": true
+                        }
+                    },
+                    "groups": [
+                        {
+                            "label": "Credential",
+                            "fields": [
+                                "name",
+                                "server_url",
+                                "auth_type",
+                                "username",
+                                "password",
+                                "api_key_header",
+                                "api_key"
+                            ]
+                        },
+                        {
+                            "label": "Client certificate and private CA (optional)",
+                            "options": {
+                                "isExpandable": true,
+                                "expand": false
+                            },
+                            "fields": [
+                                "client_cert_pem",
+                                "client_key_pem",
+                                "ca_bundle_pem"
                             ]
                         }
                     ]
@@ -475,11 +531,28 @@
                             ]
                         },
                         {
+                            "type": "singleSelect",
+                            "field": "account",
+                            "label": "Credential",
+                            "required": false,
+                            "help": "Step 1. Credential from Configuration > Credentials (stored in Splunk's credential manager). It is only sent to its own TAXII server, so the URL below must be on that server. Leave blank for anonymous access.",
+                            "validators": [
+                                {
+                                    "type": "regex",
+                                    "pattern": "^([a-zA-Z]\\w*)?$",
+                                    "errorMsg": "Credential must be the name of an existing credential."
+                                }
+                            ],
+                            "options": {
+                                "referenceName": "account"
+                            }
+                        },
+                        {
                             "type": "text",
                             "field": "url",
                             "label": "TAXII URL",
                             "required": true,
-                            "help": "HTTPS Discovery URL (e.g. https://taxii.example.com/taxii2/) or API Root URL (e.g. https://taxii.example.com/api1/). Auto-detected.",
+                            "help": "Step 2. Paste the HTTPS Discovery URL (e.g. https://taxii.example.com/taxii2/) or an API root URL (e.g. https://taxii.example.com/api1/). The API root list below is then read from the server.",
                             "validators": [
                                 {
                                     "type": "regex",
@@ -492,37 +565,8 @@
                                     "maxLength": 2048,
                                     "errorMsg": "URL length must be between 9 and 2048."
                                 }
-                            ]
-                        },
-                        {
-                            "type": "text",
-                            "field": "api_root",
-                            "label": "API root",
-                            "required": false,
-                            "help": "Optional. When the URL is a Discovery URL, choose an API root by URL or title. Blank = the server's default API root, else the first listed.",
-                            "validators": [
-                                {
-                                    "type": "string",
-                                    "minLength": 0,
-                                    "maxLength": 2048,
-                                    "errorMsg": "Max length of API root is 2048."
-                                }
-                            ]
-                        },
-                        {
-                            "type": "text",
-                            "field": "collection",
-                            "label": "Collection",
-                            "required": true,
-                            "help": "Collection ID or title (TIF: collection). Use '| taxii2collections' to list available collections.",
-                            "validators": [
-                                {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": 1024,
-                                    "errorMsg": "Collection length must be between 1 and 1024."
-                                }
-                            ]
+                            ],
+                            "tooltip": "TLS certificate verification is always on. Add a private CA to the credential if needed."
                         },
                         {
                             "type": "singleSelect",
@@ -530,7 +574,7 @@
                             "label": "TAXII version",
                             "required": true,
                             "defaultValue": "auto",
-                            "help": "Auto negotiates 2.1 first and falls back to 2.0.",
+                            "help": "Auto negotiates TAXII 2.1 first and falls back to 2.0.",
                             "validators": [
                                 {
                                     "type": "regex",
@@ -557,21 +601,74 @@
                             }
                         },
                         {
+                            "type": "checkbox",
+                            "field": "use_proxy",
+                            "label": "Use proxy",
+                            "defaultValue": 0,
+                            "help": "Connect through the proxy from Configuration > Proxy (also used for the lookups in this form)."
+                        },
+                        {
                             "type": "singleSelect",
-                            "field": "account",
-                            "label": "Credential",
+                            "field": "api_root",
+                            "label": "API root",
                             "required": false,
-                            "help": "Credential from Configuration > Credentials. Leave blank for anonymous access.",
+                            "help": "Step 3. Choose an API root listed by the server (blank = the server's default). You can also type an API root URL or its last path segment (e.g. api1); the collection list follows each change.",
+                            "tooltip": "Read live from the server with the selected credential. If the list stays empty, check the URL and credential, or type the value.",
                             "validators": [
                                 {
-                                    "type": "regex",
-                                    "pattern": "^([a-zA-Z]\\w*)?$",
-                                    "errorMsg": "Credential must be the name of an existing credential."
+                                    "type": "string",
+                                    "minLength": 0,
+                                    "maxLength": 2048,
+                                    "errorMsg": "Max length of API root is 2048."
                                 }
                             ],
                             "options": {
-                                "referenceName": "account"
+                                "endpointUrl": "ta_taxii2_api_roots",
+                                "labelField": "label",
+                                "valueField": "value",
+                                "dependencies": [
+                                    "url",
+                                    "account",
+                                    "taxii_version",
+                                    "use_proxy"
+                                ],
+                                "createSearchChoice": true
                             }
+                        },
+                        {
+                            "type": "singleSelect",
+                            "field": "collection",
+                            "label": "Collection",
+                            "required": true,
+                            "help": "Step 4. Choose the collection to poll (listed as 'Title (id)'; collections marked 'no read access' cannot be polled with this credential). You can also type a collection id or title (TIF: collection).",
+                            "tooltip": "Read live from the selected API root. The collection id is stored.",
+                            "validators": [
+                                {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 1024,
+                                    "errorMsg": "Collection length must be between 1 and 1024."
+                                }
+                            ],
+                            "options": {
+                                "endpointUrl": "ta_taxii2_collections",
+                                "labelField": "label",
+                                "valueField": "value",
+                                "dependencies": [
+                                    "url",
+                                    "account",
+                                    "taxii_version",
+                                    "use_proxy",
+                                    "api_root"
+                                ],
+                                "createSearchChoice": true
+                            }
+                        },
+                        {
+                            "type": "checkbox",
+                            "field": "skip_verification",
+                            "label": "Save without verifying the connection",
+                            "help": "Not stored. Tick only to save a feed while the TAXII server cannot be reached from Splunk; check it later with | taxii2test feed=<name>."
                         },
                         {
                             "type": "interval",
@@ -717,13 +814,6 @@
                                     "errorMsg": "Max length of threat category is 256."
                                 }
                             ]
-                        },
-                        {
-                            "type": "checkbox",
-                            "field": "use_proxy",
-                            "label": "Use proxy",
-                            "defaultValue": 0,
-                            "help": "Route this feed through the proxy configured in Configuration > Proxy."
                         }
                     ],
                     "inputHelperModule": "taxii2_feed_helper",
@@ -732,18 +822,35 @@
                             "label": "Feed",
                             "fields": [
                                 "name",
-                                "description",
+                                "description"
+                            ]
+                        },
+                        {
+                            "label": "Connection",
+                            "fields": [
+                                "account",
                                 "url",
+                                "taxii_version",
+                                "use_proxy"
+                            ]
+                        },
+                        {
+                            "label": "Collection",
+                            "fields": [
                                 "api_root",
                                 "collection",
-                                "taxii_version",
-                                "account",
+                                "skip_verification"
+                            ]
+                        },
+                        {
+                            "label": "Polling",
+                            "fields": [
                                 "interval",
                                 "index"
                             ]
                         },
                         {
-                            "label": "Collection polling",
+                            "label": "Advanced polling",
                             "options": {
                                 "isExpandable": true,
                                 "expand": false
@@ -753,8 +860,7 @@
                                 "object_types",
                                 "page_size",
                                 "max_objects_per_run",
-                                "timeout",
-                                "use_proxy"
+                                "timeout"
                             ]
                         },
                         {
@@ -768,7 +874,19 @@
                                 "threat_category"
                             ]
                         }
-                    ]
+                    ],
+                    "restHandlerModule": "taxii2_rh_feed",
+                    "restHandlerClass": "Taxii2FeedHandler",
+                    "warning": {
+                        "create": {
+                            "message": "1. Credential: pick the stored credential (blank = anonymous).\n2. TAXII URL: paste the Discovery or API root URL.\n3. API root and Collection: choose from the lists the server returns (or type an id / title if the server cannot be reached from here).\nOn save the add-on connects to the server and checks that the collection exists and is readable.",
+                            "alwaysDisplay": false
+                        }
+                    },
+                    "hook": {
+                        "src": "feed_form_hook",
+                        "type": "external"
+                    }
                 }
             ],
             "table": {
@@ -891,8 +1009,190 @@
                         }
                     }
                 ]
+            },
+            "subDescription": {
+                "text": "Add a feed in three steps: 1. select a credential (create it first under [[creds]]); 2. paste the server's Discovery or API root URL; 3. choose the API root and the collection from the lists read live from the server. The connection is verified when you save. Troubleshoot feeds on the [[ts]] dashboard.",
+                "links": [
+                    {
+                        "slug": "creds",
+                        "linkText": "Configuration > Credentials",
+                        "link": "configuration"
+                    },
+                    {
+                        "slug": "ts",
+                        "linkText": "TAXII 2 Troubleshooting",
+                        "link": "taxii2_troubleshooting"
+                    }
+                ]
             }
         }
+    },
+    "options": {
+        "restHandlers": [
+            {
+                "name": "taxii2_api_roots",
+                "endpoint": "ta_taxii2_api_roots",
+                "handlerType": "EAI",
+                "capabilities": {
+                    "get": "list_storage_passwords"
+                },
+                "registerHandler": {
+                    "file": "taxii2_rh_api_roots.py",
+                    "actions": [
+                        "list"
+                    ]
+                },
+                "requestParameters": {
+                    "list": {
+                        "url": {
+                            "required": true,
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "account": {
+                            "required": false,
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "taxii_version": {
+                            "required": false,
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "use_proxy": {
+                            "required": false,
+                            "schema": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "responseParameters": {
+                    "list": {
+                        "label": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "value": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "url": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "title": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "is_default": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "kind": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            },
+            {
+                "name": "taxii2_collections",
+                "endpoint": "ta_taxii2_collections",
+                "handlerType": "EAI",
+                "capabilities": {
+                    "get": "list_storage_passwords"
+                },
+                "registerHandler": {
+                    "file": "taxii2_rh_collections.py",
+                    "actions": [
+                        "list"
+                    ]
+                },
+                "requestParameters": {
+                    "list": {
+                        "url": {
+                            "required": true,
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "account": {
+                            "required": false,
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "taxii_version": {
+                            "required": false,
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "use_proxy": {
+                            "required": false,
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "api_root": {
+                            "required": false,
+                            "schema": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "responseParameters": {
+                    "list": {
+                        "label": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "value": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "id": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "title": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "can_read": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "can_write": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "api_root": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        ]
     },
     "meta": {
         "name": "TA-taxii2",

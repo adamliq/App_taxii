@@ -43,6 +43,11 @@ TA-taxii2/
     lib/requirements.txt          splunktaucclib, solnlib, splunk-sdk
     bin/
       taxii2_feed_helper.py       UCC inputHelperModule (validate_input, stream_events)
+      taxii2_rh_feed.py           UCC restHandlerModule of taxii2_feed: verify-on-save
+      taxii2_rh_lookup.py         shared admin_external base of the two lookup endpoints
+      taxii2_rh_api_roots.py      REST ta_taxii2_api_roots   (feed form API root dropdown)
+      taxii2_rh_collections.py    REST ta_taxii2_collections (feed form collection dropdown)
+      taxii2_common/lookup.py     Splunk-free logic of the guided create UI (unit tested)
       taxii2_common/__init__.py   constants (below)
       taxii2_common/client.py     TAXII 2.0/2.1 HTTP client
       taxii2_common/stix.py       STIX object handling + pattern → observables
@@ -66,7 +71,7 @@ TA-taxii2/
                                    admin/sc_admin-only access to the diagnostic commands)
 tests/
   conftest.py  mock_taxii_server.py  test_client.py  test_stix.py
-  test_feed_runner.py  test_diagnostics.py
+  test_feed_runner.py  test_diagnostics.py  test_lookup.py
 scripts/build.sh                  ucc-gen build + package + appinspect
 ```
 
@@ -114,6 +119,7 @@ This mirrors TIF Credential Management. Fields:
 | field | type | notes |
 |---|---|---|
 | name | text | `^[a-zA-Z]\w*$`, 1–100 |
+| server_url | text, required | `https://` URL of the TAXII server the credential is for. The credential is only sent to this origin or to the origin of a feed using it (`config.check_account_for_url`); TIF credentials are likewise created for one server |
 | auth_type | singleSelect | `basic` (Username / password), `api_key` (API key header), `bearer` (Bearer token), `none`; default `basic` |
 | username | text | shown/required for basic (use `modifyFieldsOnValue` or `groups`; if dependent display is awkward just make it optional and validate in code) |
 | password | text, encrypted | basic |
@@ -123,7 +129,7 @@ This mirrors TIF Credential Management. Fields:
 | client_key_pem | textarea, encrypted, optional | PEM private key |
 | ca_bundle_pem | textarea, optional, not encrypted | extra trusted CA(s) PEM for private PKI; verification is never disabled |
 
-Table header: Name, Auth type, Username.
+Table header: Name, TAXII server, Auth type, Username.
 
 ### Configuration → Proxy tab (UCC `proxyTab` type, or explicit fields)
 
@@ -140,8 +146,9 @@ Stanza `proxy` in `ta_taxii2_settings.conf`.
 | name | text | | `^[a-zA-Z]\w*$` |
 | description | text | | free text |
 | url | text | | `https://...` Discovery URL **or** API Root URL (auto-detected). Validator: regex `^https://\S+$` |
-| api_root | text | | optional; when `url` is a discovery URL choose an API root by URL or by title; blank = server `default`, else first listed |
-| collection | text | | collection **id or title** (TIF uses the collection name) |
+| api_root | singleSelect (dynamic, `createSearchChoice`) | | optional; when `url` is a discovery URL choose an API root by URL or by title; blank = server `default`, else first listed. Choices from `ta_taxii2_api_roots` (value = API root URL) |
+| collection | singleSelect (dynamic, `createSearchChoice`) | | collection **id or title** (TIF uses the collection name). Choices from `ta_taxii2_collections` (value = collection id) |
+| skip_verification | checkbox | | form only, stripped by `taxii2_rh_feed` before saving (never in inputs.conf) |
 | taxii_version | singleSelect | `auto` | `auto`, `2.1`, `2.0` |
 | account | singleSelect (referenceName `account`) | | optional — blank = anonymous |
 | interval | interval | 3600 | 60–86400 |
@@ -156,6 +163,120 @@ Stanza `proxy` in `ta_taxii2_settings.conf`.
 | use_proxy | checkbox | 0 | use proxy from Configuration |
 
 Inputs table: Name, URL, Collection, Account, Interval, Index, Status.
+
+Form groups (guided flow, see "Guided create UI" below): *Feed* (name,
+description), *Connection* (account, url, taxii_version, use_proxy),
+*Collection* (api_root, collection, skip_verification), *Polling* (interval,
+index), *Advanced polling* (collapsed), *Threat intelligence* (collapsed).
+The Credentials tab has groups *Credential* and *Client certificate and private
+CA (optional)* (collapsed) and a create-mode warning explaining where secrets
+are stored.
+
+## Guided create UI
+
+Goal: creating a feed works like the ES TIF TAXII feed editor — pick the
+credential, paste the server URL, then **choose** the API root and the
+collection from lists fetched live from the server; the connection is verified
+before the feed is saved. Built only with UCC 6.6 features (no custom JS).
+
+### Lookup endpoints (`options.restHandlers` in globalConfig.json)
+
+UCC generates restmap.conf / web.conf for them:
+
+```
+[admin:ta_taxii2_api_roots]        match = /   members = ta_taxii2_api_roots
+                                   capability.get = list_storage_passwords
+[admin_external:ta_taxii2_api_roots]
+handlerfile = taxii2_rh_api_roots.py  handleractions = list  handlerpersistentmode = true
+python.version = python3  python.required = 3.9, 3.13
+[expose:ta_taxii2_api_roots]       pattern = ta_taxii2_api_roots   methods = GET
+(same for ta_taxii2_collections / taxii2_rh_collections.py)
+```
+
+* URLs: `GET /servicesNS/nobody/TA-taxii2/ta_taxii2_api_roots` and
+  `.../ta_taxii2_collections` (management port), or from the browser
+  `/<locale>/splunkd/__raw/servicesNS/nobody/TA-taxii2/ta_taxii2_{api_roots,collections}`.
+* Query parameters (`taxii2_common.lookup.LOOKUP_ARGS`): `url`, `account`,
+  `api_root` (collections only), `taxii_version`, `use_proxy`. The UCC
+  singleSelect sends `output_mode=json&count=-1` plus the current values of the
+  fields listed in its `options.dependencies`; it re-queries whenever one of
+  them changes (and resets its own value), and only once every *required*
+  dependency (`url`, `taxii_version`) has a value. UCC builds the dependent's
+  `dependencyValues` from the *previous* state, so right after a URL change
+  the collections lookup still carries the API root chosen for the old URL.
+* Form hook `appserver/static/js/build/custom/feed_form_hook.js`
+  (`services[taxii2_feed].hook`): restores `api_root` / `collection` after a
+  change of `account`, `taxii_version` or `use_proxy` (UCC nulls every
+  dependent; only a URL change should reset the choices), and after a URL
+  change blanks the collection lookup's stale `api_root` dependency value.
+* Response: EAI entries whose `content` has `label` (shown) and `value`
+  (stored) — globalConfig `labelField: label`, `valueField: value`. Entry
+  names are zero-padded indexes so splunkd's name sort keeps server order.
+  API roots: `label` = `Title — URL (default)`, `value` = API root URL, plus
+  `url`, `title`, `is_default`, `kind` (`url_is_api_root` when the URL is an
+  API root itself: a single entry whose value is that URL). Collections:
+  `label` = `Title (id)` + ` — no read access` when `can_read` is false,
+  `value` = collection id, plus `id`, `title`, `can_read`, `can_write`,
+  `api_root` (redacted).
+* Behaviour (`lookup.run_lookup`): the caller must hold
+  `list_storage_passwords` (`authentication/current-context`, fail closed);
+  parameters are validated; a stored credential (`account`) is only used when
+  `url` has the same origin (scheme, host, port) as the credential's
+  `server_url` or as the URL of a feed using it
+  (`config.check_account_binding`, shared with verify-on-save and the search
+  commands' `url=`+`account=`), else HTTP 400 before any outbound request.
+  This does not depend on request headers: the endpoints are GET-only and
+  Splunk Web does not check the CSRF form key on GET, and `MConfigHandler`
+  does not see the request headers anyway; an incomplete URL (no dot in the host, not https,
+  user-info, …) returns no entries instead of an error (the form queries on
+  every keystroke); the client is `config.build_client` with the stored
+  credential, `timeout = LOOKUP_TIMEOUT` (10 s) and `max_retries = 0`; API
+  root titles are fetched within a 12 s budget (labels fall back to URLs).
+  Both lookups and `resolve_api_root` read the discovery document through
+  `TaxiiClient.describe_discovery`, which resolves relative `api_roots` /
+  `default` against the final URL after redirects, so the dropdown stores
+  exactly the root URLs the poller lists. For a collections lookup
+  (`lookup._choose_api_root`) the `api_root` is used only when it names a root
+  listed by the *current* discovery document (URL, or last path segment);
+  an unlisted URL is a stale value (the API root field is blank then) and the
+  default root is listed, which matches what a blank field saves; an
+  unmatched name (half-typed) gives no entries and no error, without the
+  per-root title scan of `resolve_api_root`. Failures → HTTP 400 `Could not list <what>: <TaxiiError
+  message> (HTTP n). <hint> You can still type the value.` (shown by UCC as an
+  error toast). Unexpected exceptions → class name only.
+* `createSearchChoice: true` makes the fields comboboxes: the user can always
+  type a value (API root URL/title, collection id/title) when the server is
+  unreachable from Splunk; stored values stay compatible with `feed_runner`.
+
+### Verify on save (`restHandlerModule: taxii2_rh_feed`, `restHandlerClass: Taxii2FeedHandler`)
+
+The UCC-generated `bin/ta_taxii2_rh_taxii2_feed.py` imports the class and
+passes it to `admin_external.handle`. `Taxii2FeedHandler(AdminExternalHandler)`:
+
+1. pops `skip_verification` from the payload (create and edit);
+2. edit: only when the payload has no `disabled` (enable/disable toggles are
+   never verified). An edit that blanks a stored `api_root` while the URL is
+   unchanged is refused (HTTP 400). Fields of the endpoint model that were not sent are
+   copied from the stored stanza into the payload, except `disabled` (the
+   stock `handleEdit` would turn the edit into an enable/disable) and
+   `skip_verification`. splunkd's modular-input validation sees only the
+   posted fields, so without this step a partial REST edit is rejected with
+   "URL is required". A field sent empty is still cleared. Verification then
+   runs on the stored stanza merged with the edit;
+3. skips when `skip_verification` is ticked, the feed is disabled, or
+   `config.validate_feed` reports errors (the stock validation reports them),
+   or the caller lacks `list_storage_passwords` (logged);
+4. otherwise `lookup.run_verification`: `resolve_api_root` +
+   `resolve_collection` with `timeout = min(feed timeout, 10)` and no retries,
+   after `config.check_account_binding` (the feed's credential must be bound
+   to the feed's server);
+   `can_read: false` is an error. Failure → `admin.ArgValidationException`
+   (HTTP 400): `Could not verify the TAXII feed: <message> (HTTP n). <hint>
+   Correct the settings, or tick 'Save without verifying the connection' …`;
+5. then calls the stock `handleCreate` / `handleEdit`.
+
+Logs: `ta_taxii2_rest.log` (`action=lookup …`, `action=verify feed=…
+status=ok|error|skipped`), URLs redacted, no secrets.
 
 ## client.py — public interface
 
@@ -417,8 +538,8 @@ code (`CommandSupport.require_capability`, via
 access — also for `url=` without `account=` (SSRF) — and restricted to
 admin/sc_admin in `metadata/default.meta`; all five are `is_risky = true` in
 commands.conf. Credential scope: `account=` is refused with `feed=`; `url=` +
-`account=` requires a configured feed with that credential on the same
-scheme/host/port; `feed=` must match `^[A-Za-z]\w*$`. Unexpected exceptions are
+`account=` requires the credential's `server_url`, or a configured feed with that
+credential, on the same scheme/host/port; `feed=` must match `^[A-Za-z]\w*$`. Unexpected exceptions are
 shown by class name only. Errors are surfaced with
 `self.error_exit(...)`/`self.write_error` with the hint.
 

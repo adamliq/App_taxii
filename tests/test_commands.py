@@ -653,6 +653,21 @@ def test_stored_credential_is_not_sent_to_another_host(env21):
         assert evil.requests == []
 
 
+def test_credential_server_url_binds_url_without_a_feed(env21):
+    """A credential's own TAXII server URL allows url= + account= for that
+    origin before any feed uses it; other origins stay refused."""
+    with MockTaxiiServer(version="2.1", auth="basic", password=SECRET, num_objects=1) as new:
+        url = new.discovery_url.replace("127.0.0.1", "localhost")
+        with pytest.raises(Exit):
+            run(make_command("taxii2fetch", url=url, account="acct", collection="x"))
+        assert new.requests == []
+        env21.accounts["acct"]["server_url"] = "http://localhost:{0}/".format(new.port)
+        rows = run(make_command("taxii2test", url=url, account="acct",
+                                collection="Indicators"))
+        assert _statuses(rows)["objects"] == "PASS"
+        assert new.requests
+
+
 @pytest.mark.parametrize("bad", ['alpha" api_root="https://evil.example/x/', "a b", "1abc",
                                  "alpha|delete"])
 def test_feed_name_is_validated(env21, bad):

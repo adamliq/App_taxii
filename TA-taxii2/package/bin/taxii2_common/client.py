@@ -1135,15 +1135,19 @@ class TaxiiClient(object):
         elif any(v == "taxii-2.0" or "version=2.0" in v for v in versions):
             self.version = TAXII_20
 
-    def resolve_api_root(self, url, api_root=None):
-        """Return the API root URL to use for ``url`` (always ends with '/').
+    def describe_discovery(self, url):
+        """Read ``url`` and describe the API roots behind it.
 
-        If ``url`` answers with a discovery document (it has ``api_roots``),
-        the API root is chosen: ``api_root`` given as a URL (absolute or
-        relative to the discovery URL) -> that URL; ``api_root`` given as a
-        name -> the listed root whose last path segment or title matches
-        (case-insensitive); no ``api_root`` -> the server ``default``, else
-        the first listed root.  Otherwise ``url`` itself is the API root.
+        Returns a dict: ``url`` (requested URL, trailing slash), ``base``
+        (final URL after redirects; relative ``api_roots`` / ``default`` are
+        resolved against it), ``is_discovery``, ``data`` (the JSON object),
+        ``roots`` (absolute API root URLs in listed order) and ``default``
+        (absolute URL or ``None``).  When ``url`` answers with API root
+        information instead of a discovery document, ``is_discovery`` is
+        false, ``roots`` is ``[url]`` and the information is cached.
+
+        Used by :meth:`resolve_api_root` (poller, verify-on-save) and the
+        form's lookups, so both list exactly the same root URLs.
         """
         url = ensure_trailing_slash(self._check_url(url))
         response, data = self._get_json_dict(url, "discovery")
@@ -1156,23 +1160,71 @@ class TaxiiClient(object):
             # The URL is an API root; remember its info.
             self._learn_version_from_api_root(data)
             self._api_root_cache[url] = data
-            return url
-
+            return {"url": url, "base": url, "is_discovery": False, "data": data,
+                    "roots": [url], "default": url}
         base = response.url or url
-        roots = [ensure_trailing_slash(urllib_parse.urljoin(base, str(r)))
-                 for r in (data.get("api_roots") or []) if r]
+        roots = []
+        for raw in data.get("api_roots") or []:
+            if raw:
+                root = ensure_trailing_slash(urllib_parse.urljoin(base, str(raw)))
+                if root not in roots:
+                    roots.append(root)
         default = data.get("default")
         default = ensure_trailing_slash(urllib_parse.urljoin(base, str(default))) if default else None
+        return {"url": url, "base": base, "is_discovery": True, "data": data,
+                "roots": roots, "default": default}
+
+    @staticmethod
+    def match_listed_root(roots, wanted, base):
+        """The listed root (from ``roots``) that ``wanted`` names, or ``None``.
+
+        ``wanted`` is an API root URL (absolute, or relative to ``base``) or
+        a name matched against the last path segment (case-insensitive).
+        Titles are not looked at (see :meth:`resolve_api_root`).
+        """
+        wanted = (wanted or "").strip()
+        if not wanted:
+            return None
+        if "://" in wanted or wanted.startswith("/"):
+            wanted_norm = _normalise_url_for_compare(
+                ensure_trailing_slash(urllib_parse.urljoin(base, wanted)))
+            for root in roots:
+                if _normalise_url_for_compare(root) == wanted_norm:
+                    return root
+            return None
+        low = wanted.strip("/").lower()
+        for root in roots:
+            segment = urllib_parse.urlsplit(root).path.rstrip("/").rsplit("/", 1)[-1]
+            if segment.lower() == low:
+                return root
+        return None
+
+    def resolve_api_root(self, url, api_root=None):
+        """Return the API root URL to use for ``url`` (always ends with '/').
+
+        If ``url`` answers with a discovery document (it has ``api_roots``),
+        the API root is chosen: ``api_root`` given as a URL (absolute or
+        relative to the discovery URL) -> that URL; ``api_root`` given as a
+        name -> the listed root whose last path segment or title matches
+        (case-insensitive); no ``api_root`` -> the server ``default``, else
+        the first listed root.  Otherwise ``url`` itself is the API root.
+        Relative references are resolved against the final discovery URL
+        (after redirects), see :meth:`describe_discovery`.
+        """
+        info = self.describe_discovery(url)
+        url = info["url"]
+        if not info["is_discovery"]:
+            return url
+        base, roots, default = info["base"], info["roots"], info["default"]
         wanted = (api_root or "").strip()
 
         if wanted:
+            listed = self.match_listed_root(roots, wanted, base)
+            if listed:
+                return listed
             if "://" in wanted or wanted.startswith("/"):
                 chosen = ensure_trailing_slash(urllib_parse.urljoin(base, wanted))
                 self._check_url(chosen)
-                wanted_norm = _normalise_url_for_compare(chosen)
-                for root in roots:
-                    if _normalise_url_for_compare(root) == wanted_norm:
-                        return root
                 if not same_origin(chosen, base):
                     # The credential is only ever sent to the server it was
                     # configured for (an api_root= override must not divert
@@ -1189,19 +1241,15 @@ class TaxiiClient(object):
                     "using it as configured\"", redact_url(chosen))
                 return chosen
             low = wanted.strip("/").lower()
-            for root in roots:
-                segment = urllib_parse.urlsplit(root).path.rstrip("/").rsplit("/", 1)[-1]
-                if segment.lower() == low:
-                    return root
             listed = []  # (title, root) for the error hint
             for root in roots:
                 try:
-                    info = self.get_api_root(root)
+                    root_info = self.get_api_root(root)
                 except TaxiiError as exc:
                     self.logger.warning("action=resolve_api_root api_root=%s error=\"%s\"",
                                         redact_url(root), exc.message)
                     continue
-                title = str(info.get("title") or "")
+                title = str(root_info.get("title") or "")
                 listed.append((title or "untitled", root))
                 if title.strip().lower() == low:
                     return root

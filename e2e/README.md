@@ -1,0 +1,72 @@
+# TA-taxii2 end-to-end harness
+
+This harness tests the add-on against a real Splunk Enterprise container and a
+mock TAXII 2.0/2.1 server that runs over HTTPS. It then walks through the UI
+with Playwright, the way an admin would set up a feed.
+
+| Script | What it does |
+| --- | --- |
+| `run_mock_taxii.sh` | Creates a test CA and a `localhost` server certificate in `e2e/certs/` (gitignored). Copies `tests/mock_taxii_server.py` and `https_mock.py` into the container. Starts the mock server there in the background on `https://localhost:8443`, then checks it with `curl --cacert`. `run_mock_taxii.sh stop` stops it. |
+| `https_mock.py` | A standalone HTTPS wrapper around `MockTaxiiServer`. It binds a fixed port and advertises `localhost` URLs. It serves TAXII 2.1 discovery at `/taxii2/` and 2.0 at `/taxii/`, with Basic auth `taxii` / `taxiipass`. It holds 50 objects (indicators plus every 5th object as `malware`) in the readable **Indicators** collection, and has a **Restricted** collection (`can_read=false`). `date_added` starts 2 days ago, so the default 30-day lookback ingests everything. |
+| `install_app.sh [pkg.tar.gz]` | Runs `splunk install app -update 1` in the container, restarts Splunk, then waits for `:8089` and `:8000`. |
+| `ui_create.js [--reset] [--headed] [--no-run-risky]` | Uses Playwright (Chromium, deviceScaleFactor 2) to: log in, dismiss the first-login modals, add credential `taxii_basic` (TAXII server URL, Basic auth plus the CA PEM), add feed `demo_feed` (URL, credential, API root and collection), set interval 60 and index main. It first saves with the unreadable **Restricted** collection and expects a verify-on-save error in the form (`09_verify_error.png`), then saves with **Indicators**. It then edits the feed: switching the TAXII version to 2.1 must keep the chosen API root and collection (form hook), and the update (interval 120, TAXII 2.1) is checked over REST, then set back (`10_edit_feed.png`) and opens the troubleshooting and overview dashboards. Screenshots go to `docs/screenshots/01..10_*.png`. When a step fails, its DOM and screenshot are dumped to `e2e/output/` (gitignored). |
+| `verify.sh` | Uses REST on `:8089` to run `\| taxii2test feed=demo_feed`, `\| taxii2feeds` and `index=main sourcetype=taxii2:stix \| stats count by stix_type` (polling up to 3 min). It checks that the form's lookup endpoints refuse the credential for a foreign origin (HTTP 400) and accept its own server, and that a REST edit blanking the stored API root is refused. It also greps the `ta_taxii2*.log` files and `splunkd.log` for errors and prints a PASS/FAIL summary. Exits non-zero if any check fails. |
+
+## Prerequisites
+
+- Docker, and a Splunk container named `splunk`:
+
+  ```bash
+  docker run -d --name splunk -p 8000:8000 -p 8089:8089 \
+    -e SPLUNK_START_ARGS=--accept-license -e SPLUNK_GENERAL_TERMS=--accept-sgt-current-at-splunk-com \
+    -e SPLUNK_PASSWORD='Chang3d!Pass' splunk/splunk:9.4
+  ```
+
+  Wait until `docker ps` shows `(healthy)`. This takes a few minutes.
+- `openssl`, `curl` and `python3` on the host.
+- Node.js with `playwright` and Chromium installed (`npm i playwright && npx playwright install chromium`).
+- A built package. Build it with `scripts/build.sh`, using `DIST_DIR=...` to choose the output directory.
+
+## Run
+
+```bash
+VENV=/path/to/venv DIST_DIR=/tmp/dist bash scripts/build.sh
+e2e/run_mock_taxii.sh                     # mock TAXII server over HTTPS, inside the container
+e2e/install_app.sh /tmp/dist/TA-taxii2-1.0.0.tar.gz
+node e2e/ui_create.js --reset             # UI walkthrough + screenshots
+e2e/verify.sh                             # REST checks + log scan
+```
+
+Run `install_app.sh` before `run_mock_taxii.sh` or after it, in either order. The
+mock server is a separate process, so it keeps running when Splunk restarts. If
+the container is recreated, run `run_mock_taxii.sh` again.
+
+## Environment overrides
+
+- All scripts: `CONTAINER` (default `splunk`) and `SPLUNK_PASSWORD` (default `Chang3d!Pass`).
+- `run_mock_taxii.sh`: `MOCK_PORT`, `MOCK_USER`, `MOCK_PASS`, `NUM_OBJECTS`, `MOCK_PYTHON` (default `splunk cmd python3`).
+- `ui_create.js`: `SPLUNK_WEB`, `SPLUNK_MGMT`, `FEED_URL`, `FEED_NAME`, `CRED_NAME`, `CA_PEM`. By default `CA_PEM` is the path written to `e2e/certs/ca_path.txt`.
+- `verify.sh`: `FEED_NAME`, `INDEX`, `WAIT_SECONDS`, `EXPECTED_MIN`.
+
+## Notes
+
+- **Self-signed certificates.** The certificate on the mock TAXII server is
+  verified for real: the CA PEM is pasted into the credential's CA bundle field,
+  and the add-on never disables verification. `curl -k`, and `ignoreHTTPSErrors`
+  in `ui_create.js --reset`, apply only to the test container's own management
+  port, which uses Splunk's default self-signed certificate.
+- **Feed form.** `ui_create.js` adapts to the form it finds:
+  - If API root and collection are dynamic select or combo dropdowns, it waits for
+    the options fetched from the server and picks `api1` / `Indicators`.
+  - If they are plain text boxes, it types `Indicators` and leaves API root blank.
+  - If the form has a discover, verify or test-connection button, it clicks it.
+- **Risky-command prompts.** The add-on's search commands are flagged `is_risky`,
+  so Splunk holds back the dashboard panels that use them and shows "Action
+  required". For the screenshots, `ui_create.js` confirms each panel's "Run Query
+  Anyway" prompt. Pass `--no-run-risky` to keep the default behaviour.
+- **Reruns.** `--reset` deletes `demo_feed` and `taxii_basic` over REST, and clears the
+  feed's KV store checkpoint with `| taxii2reset` (deleting a feed keeps its
+  checkpoint by design), before recreating them. Each reset makes UCC log a 404 for objects that do not exist,
+  and `verify.sh` ignores those lines, as well as the ERROR splunkd logs for the
+  intended verify-on-save rejection. `verify.sh` scans `splunkd.log` only from the
+  last `Splunkd starting` line, so errors from earlier installs are not counted.

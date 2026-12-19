@@ -22,3 +22,7 @@ htmlcov/
 .vscode/
 *.swp
 .DS_Store
+
+# e2e harness (generated test certificates)
+e2e/certs/
+e2e/output/
