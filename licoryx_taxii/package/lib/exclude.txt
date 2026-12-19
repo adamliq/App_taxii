@@ -1,0 +1,17 @@
+# Packages removed from lib/ after `ucc-gen build` installs requirements.txt.
+# One distribution name per line (no versions).
+#
+# solnlib 8.x depends on OpenTelemetry + gRPC for its optional
+# solnlib.observability module, which this add-on never imports. gRPC ships a
+# compiled extension built for the build machine's Python, which is unusable on
+# Splunk Cloud and is flagged by AppInspect, so drop the whole stack.
+grpcio
+protobuf
+googleapis-common-protos
+opentelemetry-api
+opentelemetry-sdk
+opentelemetry-proto
+opentelemetry-semantic-conventions
+opentelemetry-exporter-otlp-common
+opentelemetry-exporter-otlp-proto-common
+opentelemetry-exporter-otlp-proto-grpc
