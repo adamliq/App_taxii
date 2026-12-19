@@ -1,4 +1,4 @@
-# TA-taxii2 — TAXII 2 Threat Intelligence Feeds for Splunk Cloud
+# Licoryx TAXII (TA-taxii2) for Splunk Cloud
 
 Design spec. All implementation must follow the interfaces here exactly so the
 pieces fit together.
@@ -114,7 +114,7 @@ realm=...)`. `get_conf(name).get(stanza)` returns decrypted values.
 ## globalConfig.json
 
 `meta`: name `TA-taxii2`, restRoot `ta_taxii2`, version `1.0.0`,
-displayName `TAXII 2 Threat Intelligence Feeds`, schemaVersion `0.0.8`
+displayName `Licoryx TAXII`, schemaVersion `0.0.8`
 (or whatever `ucc-gen` 6.x accepts), supportedThemes light/dark.
 
 ### Configuration → "Credentials" tab (name `account`)

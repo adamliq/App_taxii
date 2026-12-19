@@ -1,7 +1,7 @@
 {
     "schemaVersion": "2.0.0",
     "info": {
-        "title": "TAXII 2 Threat Intelligence Feeds",
+        "title": "Licoryx TAXII",
         "id": {
             "group": null,
             "name": "TA-taxii2",

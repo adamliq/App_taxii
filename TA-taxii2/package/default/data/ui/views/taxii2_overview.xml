@@ -1,6 +1,6 @@
 <form version="1.1">
   <label>TAXII 2 Overview</label>
-  <description>STIX objects collected by TA-taxii2. Event time is the STIX "modified" time of each object. Edit the `taxii2_index` macro to point at your intel index for faster searches.</description>
+  <description>STIX objects collected by Licoryx TAXII. Event time is the STIX "modified" time of each object. Edit the `taxii2_index` macro to point at your intel index for faster searches.</description>
   <fieldset submitButton="false" autoRun="true">
     <input type="time" token="time" searchWhenChanged="true">
       <label>Time range</label>

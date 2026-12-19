@@ -1,4 +1,6 @@
-# TA-taxii2 — TAXII 2 Threat Intelligence Feeds for Splunk Cloud
+# Licoryx TAXII for Splunk Cloud
+
+App ID: `TA-taxii2`.
 
 A Splunk Cloud–compatible add-on that **creates**, **reads** and **troubleshoots**
 TAXII 2.0 / 2.1 threat-intelligence feeds. It is modelled on the TAXII feed of the
@@ -84,7 +86,7 @@ On-premises Splunk Enterprise: install the same package with
 
 ## 2. Create credentials
 
-*TAXII 2 Threat Intelligence Feeds → Configuration → Credentials → Add.*
+*Licoryx TAXII → Configuration → Credentials → Add.*
 
 | Field | Description |
 |---|---|

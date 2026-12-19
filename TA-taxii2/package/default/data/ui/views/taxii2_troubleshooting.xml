@@ -1,6 +1,6 @@
 <form version="1.1">
   <label>TAXII 2 Troubleshooting</label>
-  <description>Feed health, step-by-step connection test, collection browser, sample objects and logs for TA-taxii2. The connection test, collection and sample panels contact the TAXII server and read the feed credential: they require the list_storage_passwords capability.</description>
+  <description>Feed health, step-by-step connection test, collection browser, sample objects and logs for Licoryx TAXII. The connection test, collection and sample panels contact the TAXII server and read the feed credential: they require the list_storage_passwords capability.</description>
   <fieldset submitButton="false" autoRun="true">
     <input type="dropdown" token="feed" searchWhenChanged="true">
       <label>Feed</label>
@@ -154,7 +154,7 @@
   <!-- ======================================================= Errors -->
   <row>
     <panel>
-      <title>TA-taxii2 errors (all feeds and commands)</title>
+      <title>Licoryx TAXII errors (all feeds and commands)</title>
       <table>
         <search>
           <query>index=_internal source=*ta_taxii2* (log_level=ERROR OR status=error)

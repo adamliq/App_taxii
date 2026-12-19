@@ -1489,7 +1489,7 @@
         "name": "TA-taxii2",
         "restRoot": "ta_taxii2",
         "version": "1.0.0",
-        "displayName": "TAXII 2 Threat Intelligence Feeds",
+        "displayName": "Licoryx TAXII",
         "schemaVersion": "0.0.10",
         "defaultView": "inputs",
         "checkForUpdates": false,

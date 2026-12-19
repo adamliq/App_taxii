@@ -1,4 +1,4 @@
-TA-taxii2 - TAXII 2 Threat Intelligence Feeds for Splunk Cloud
+Licoryx TAXII (app ID TA-taxii2) for Splunk Cloud
 ==============================================================
 
 Version 1.0.0
