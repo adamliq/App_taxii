@@ -739,3 +739,24 @@ def test_unexpected_error_text_is_not_shown(env21, monkeypatch):
         run(make_command("taxii2discover", feed="alpha"))
     assert secret not in info.value.message
     assert "ValueError" in info.value.message
+
+
+def test_taxii2fetch_dashboard_options(env21):
+    # The "TAXII 2 Feed Sample" dashboard passes empty strings when its text
+    # inputs are blank, and a lookback in days for added_after.
+    rows = run(make_command("taxii2fetch", feed="alpha", limit=3, types="",
+                            added_after=""))
+    assert len(rows) == 3
+    query = [r for r in env21.srv.requests if r["path"].endswith("/objects/")][-1]["query"]
+    assert "added_after" not in query and "match[type]" not in query
+    rows = run(make_command("taxii2fetch", feed="alpha", limit=3, types="Malware",
+                            added_after="36500"))
+    assert rows and all(r["type"] == "malware" for r in rows)
+    query = [r for r in env21.srv.requests if r["path"].endswith("/objects/")][-1]["query"]
+    assert query["match[type]"] == "malware" and query["added_after"].endswith("Z")
+    indicator = run(make_command("taxii2fetch", feed="alpha", limit=1))[0]
+    assert indicator["observables"].split(":")[0] in ("ip", "domain", "url", "file_hash",
+                                                      "email")
+    with pytest.raises(Exit) as info:
+        run(make_command("taxii2fetch", feed="alpha", types="indicator;x"))
+    assert "Invalid STIX type" in info.value.message

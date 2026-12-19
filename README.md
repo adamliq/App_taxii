@@ -25,7 +25,7 @@ Design details: [`docs/DESIGN.md`](docs/DESIGN.md).
 
 1. [Install on Splunk Cloud](#1-install-on-splunk-cloud)
 2. [Create credentials](#2-create-credentials)
-3. [Create feeds](#3-create-feeds) ([UI walkthrough with screenshots](#creating-a-feed-in-the-ui))
+3. [Create feeds](#3-create-feeds) ([UI walkthrough with screenshots](#creating-a-feed-in-the-ui), [Get a sample of a feed](#get-a-sample-of-a-feed))
 4. [Proxy and logging](#4-proxy-and-logging)
 5. [REST API for automation](#5-rest-api-for-automation)
 6. [Searching the data](#6-searching-the-data)
@@ -250,6 +250,56 @@ The counts here include the harness's repeated runs.
 
 ![Overview dashboard](docs/screenshots/08_overview.png)
 
+### Get a sample of a feed
+
+Look at what a feed delivers without indexing it or touching its checkpoint
+(like previewing a TIF feed):
+
+* **In the feed form** (create or edit): after choosing the credential, URL,
+  API root and collection, pick a number of objects and click **Get sample**
+  (*Collection* section). The control reads the form's current, unsaved values
+  (including *STIX object types*) and shows a status line (objects returned,
+  whether the server has more, TAXII version, collection, date-added range,
+  time) and a table of type, name, modified time and observables; click
+  **JSON** on a row for the raw object (cut after 20 KB). Errors show the TAXII
+  error and hint. The control is never saved.
+* **From the Inputs table**: the **Get sample** link in a feed's *Sample*
+  column opens the **TAXII 2 Feed Sample** dashboard with that feed selected.
+* **TAXII 2 Feed Sample** dashboard (app menu, after *Inputs*): choose the
+  feed, number of objects (10/25/50/100), optional STIX types (blank = the
+  feed's types) and *Added after* (RFC 3339 or days, blank = any). It runs one
+  `| taxii2fetch` (risky command: confirm **Run Query Anyway**) and shows the
+  count, types, collection, a table with observables and the raw events as the
+  input would index them.
+
+All three require `list_storage_passwords` (admin / sc_admin) and make a single
+request for one page of objects.
+
+**Walkthrough.** In *Create New Input*, choose the credential, enter the URL,
+pick the API root and collection from the lists read from the server, then
+click **Get sample**. Here 5 objects were requested; the first object's
+**JSON** is expanded:
+
+![Get sample in the feed form](docs/screenshots/11_form_get_sample.png)
+
+If the credential cannot read the collection (here the mock server's
+*Restricted* collection, `can_read=false`), the form shows the TAXII error and
+what to do about it, instead of rows. The same check stops the feed from being
+saved (verify-on-save):
+
+![Get sample error for an unreadable collection](docs/screenshots/13_sample_error.png)
+
+In the edit form of a saved feed, **Get sample** uses the stored values (and
+any unsaved changes); updating the feed afterwards stores nothing of the
+sample. On the Inputs page, the feed's **Get sample** link opens the *TAXII 2
+Feed Sample* dashboard for that feed. `taxii2fetch` is flagged as a risky
+command, so Splunk first asks you to confirm the search: review it and click
+**Run Query Anyway** (once per page load). Then the dashboard shows the count,
+the object types, the collection, one row per object with its observables, and
+the raw events as the input would index them:
+
+![TAXII 2 Feed Sample dashboard](docs/screenshots/12_feed_sample_page.png)
+
 For a full step-by-step check (DNS, TLS, authentication, sample objects), run:
 
 ```spl
@@ -372,6 +422,41 @@ curl -s -H "$AUTH" "$APP/ta_taxii2_taxii2_feed/vendor_x_indicators" -d output_mo
 curl -s -H "$AUTH" -X DELETE "$APP/ta_taxii2_taxii2_feed/vendor_x_indicators?output_mode=json"
 ```
 
+### Getting a sample (the form's "Get sample")
+
+Read-only, requires `list_storage_passwords` (restmap.conf and in code). One
+request for one page of objects (no retries, 10 s timeout per request); nothing
+is indexed and the checkpoint is neither read nor written. Either a saved feed
+(`feed=`) or the connection settings (`url`, `account`, `taxii_version`,
+`use_proxy`, `api_root`, `collection`) — as with the lookups, a stored
+credential is only sent to its own server. Optional: `limit` (default 10, max
+100), `types` (comma-separated; default: the saved feed's object types),
+`added_after` (RFC 3339, or a number of days such as `7`). Pass `count=0` so
+splunkd returns every entry.
+
+```bash
+curl -s -G -H "$AUTH" "$APP/ta_taxii2_sample" -d output_mode=json -d count=0 \
+  -d feed=vendor_x_indicators -d limit=3
+curl -s -G -H "$AUTH" "$APP/ta_taxii2_sample" -d output_mode=json -d count=0 \
+  --data-urlencode url=https://taxii.vendor-x.example/taxii2/ -d account=vendor_x \
+  -d collection=Indicators -d types=indicator -d added_after=7
+# entry "000000" content: kind=summary, count, limit, more (1/0), taxii_version,
+#   api_root, collection_id, collection_title, types, added_after,
+#   date_added_first, date_added_last, elapsed_ms, feed, truncated (1 when
+#   objects were left out to keep the response under about 4 MB)
+# entries "000001".. content: kind=object, type, stix_id, stix_name, created,
+#   modified, valid_from, valid_until, date_added, pattern, pattern_type, labels,
+#   revoked, observables ("ip: 1.2.3.4; domain: x"), observable_count, ip, domain,
+#   url, file_hash, email, file_name, other, raw (indented JSON, cut after 20 KB),
+#   raw_truncated (1/0), raw_chars. Every value is bounded: pattern 2,000
+#   characters, ids/types/timestamps 300, observable lists 1,000, other fields
+#   1,000 (a cut value ends in "...").
+```
+
+`id` and `name` are reserved in splunkd REST entries, hence `stix_id` /
+`stix_name`. Errors are HTTP 400 with the TAXII error and hint (`Could not get a
+sample: …`).
+
 ### Listing API roots and collections (the form's lookups)
 
 Read-only; they require `list_storage_passwords`, decrypt the named credential
@@ -458,7 +543,7 @@ Start with the **TAXII 2 Troubleshooting** dashboard, or run the commands direct
 | `\| taxii2test url=https://taxii.example.com/taxii2/ account=vendor_x collection="Indicators"` | Test a server **before** creating a feed (`api_root=`, `taxii_version=`, `use_proxy=t`, `sample=` also accepted). A stored credential (`account=`) is only accepted for a URL on the credential's *TAXII server URL* host or on the host of a configured feed that uses it; without `account=` the request is anonymous. With `feed=`, `account=` is refused (the feed's own credential is used); `api_root=`, `collection=`, `taxii_version=`, `use_proxy=` override the feed for this test. |
 | `\| taxii2discover url=https://taxii.example.com/taxii2/ account=vendor_x` | List API roots (title, versions, max_content_length, default). |
 | `\| taxii2collections feed=my_feed` | List collections (id, title, can_read, can_write, media types). Also `url=… account=… api_root=…`. |
-| `\| taxii2fetch feed=my_feed limit=10` | Fetch sample objects live (no indexing, no checkpoint change). Options: `added_after=`, `types=`, `limit=` (max 1000). |
+| `\| taxii2fetch feed=my_feed limit=10` | Fetch sample objects live (no indexing, no checkpoint change). Options: `added_after=` (RFC 3339 or days, e.g. `7`), `types=`, `limit=` (max 1000). Also the **TAXII 2 Feed Sample** dashboard. |
 | `\| taxii2reset feed=my_feed` | Delete the feed's checkpoint: next poll starts again from *Initial lookback*. |
 | `\| taxii2reset feed=my_feed added_after=2026-01-01T00:00:00Z` | Move the high-water mark to a specific time. |
 
@@ -476,7 +561,7 @@ index=_internal source=*ta_taxii2_taxii2_feed.log status=error
 | table _time feed http_status error hint
 
 index=_internal source=*ta_taxii2_commands.log
-index=_internal source=*ta_taxii2_rest.log            (form lookups, save-time checks)
+index=_internal source=*ta_taxii2_rest.log            (form lookups, Get sample, save-time checks)
 index=_internal sourcetype=splunkd component=ExecProcessor taxii2
 ```
 
@@ -496,6 +581,12 @@ Common problems:
 | 406 / 415 | Version mismatch — set *TAXII version* to `2.0` or `2.1` explicitly. |
 | `dns` FAIL / timeouts | Egress blocked from Splunk Cloud → use a proxy, or ask Splunk Cloud support to allow the destination. |
 | Saving a feed fails with *Could not verify the TAXII feed: …* | The save-time check could not resolve the API root / collection; the message carries the TAXII error and hint. Fix the setting, or tick *Save without verifying the connection*. |
+| *Get sample* says *Enter the TAXII URL and choose a collection first* | The form has no URL or collection yet; fill them in (or type the collection id). |
+| *Get sample*: *Credential 'x' is not configured for …* | The credential is only sent to its own *TAXII server URL* or the server of a feed that uses it. Use a URL on that server or edit the credential. |
+| *Get sample*: *Could not get a sample: … (HTTP 401/403)* or *can_read is false* | Same causes as the `authentication` / `collection` rows above; the message carries the hint. |
+| *Get sample*: *requires the 'list_storage_passwords' capability* / HTTP 403 | Only admin / sc_admin can sample (the request decrypts the credential). Ask an administrator. |
+| *Get sample* returns 0 objects | The collection is empty for this filter: clear *STIX object types* / *Added after*, or check with `\| taxii2fetch`. `more on server: yes` means there is more than the sample. |
+| Sample dashboard panels show *Action required* | `taxii2fetch` is flagged risky: click the warning, then **Run Query Anyway**. Logs: `index=_internal source=*ta_taxii2_rest.log action=sample`. |
 | API root / Collection list stays empty | URL incomplete, server unreachable from Splunk (see the error message), or you lack `list_storage_passwords`. Type the value, or check `index=_internal source=*ta_taxii2_rest.log`. |
 | Feed `stale` | Input disabled, or errors on every run — check `last_error` / `last_hint` in `\| taxii2feeds`. |
 | No new data but `status=success objects=0` | Nothing new since the checkpoint; use `\| taxii2fetch feed=… added_after=…` to compare, or `\| taxii2reset` to re-ingest. |

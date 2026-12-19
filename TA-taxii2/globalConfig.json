@@ -490,7 +490,7 @@
         },
         "inputs": {
             "title": "TAXII 2 Feeds",
-            "description": "Create and manage TAXII 2.0 / 2.1 collection feeds.",
+            "description": "Create and manage TAXII 2.0 / 2.1 collection feeds. Use 'Get sample' in the feed form, or the 'Sample' link of a feed (TAXII 2 Feed Sample dashboard), to look at a feed's data without indexing it.",
             "services": [
                 {
                     "name": "taxii2_feed",
@@ -662,6 +662,16 @@
                                     "api_root"
                                 ],
                                 "createSearchChoice": true
+                            }
+                        },
+                        {
+                            "type": "custom",
+                            "field": "sample_preview",
+                            "label": "Sample",
+                            "help": "Not stored. Get a few objects from the collection with the values above (credential, URL, API root, collection and STIX object types), without indexing them or touching the feed checkpoint.",
+                            "options": {
+                                "type": "external",
+                                "src": "sample_preview"
                             }
                         },
                         {
@@ -839,6 +849,7 @@
                             "fields": [
                                 "api_root",
                                 "collection",
+                                "sample_preview",
                                 "skip_verification"
                             ]
                         },
@@ -919,6 +930,14 @@
                     {
                         "label": "Index",
                         "field": "index"
+                    },
+                    {
+                        "label": "Sample",
+                        "field": "sample_link",
+                        "customCell": {
+                            "type": "external",
+                            "src": "sample_link_cell"
+                        }
                     },
                     {
                         "label": "Status",
@@ -1185,6 +1204,278 @@
                             }
                         },
                         "api_root": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            },
+            {
+                "name": "taxii2_sample",
+                "endpoint": "ta_taxii2_sample",
+                "handlerType": "EAI",
+                "capabilities": {
+                    "get": "list_storage_passwords"
+                },
+                "registerHandler": {
+                    "file": "taxii2_rh_sample.py",
+                    "actions": [
+                        "list"
+                    ]
+                },
+                "requestParameters": {
+                    "list": {
+                        "feed": {
+                            "required": false,
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "url": {
+                            "required": false,
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "account": {
+                            "required": false,
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "taxii_version": {
+                            "required": false,
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "use_proxy": {
+                            "required": false,
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "api_root": {
+                            "required": false,
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "collection": {
+                            "required": false,
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "limit": {
+                            "required": false,
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "types": {
+                            "required": false,
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "added_after": {
+                            "required": false,
+                            "schema": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "responseParameters": {
+                    "list": {
+                        "kind": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "count": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "limit": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "more": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "taxii_version": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "api_root": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "collection_id": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "collection_title": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "types": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "added_after": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "date_added_first": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "date_added_last": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "elapsed_ms": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "feed": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "type": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "stix_id": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "stix_name": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "created": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "modified": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "valid_from": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "valid_until": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "date_added": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "pattern": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "pattern_type": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "labels": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "revoked": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "observables": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "observable_count": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "ip": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "domain": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "url": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "file_hash": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "email": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "file_name": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "other": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "raw": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "raw_truncated": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "raw_chars": {
                             "schema": {
                                 "type": "string"
                             }

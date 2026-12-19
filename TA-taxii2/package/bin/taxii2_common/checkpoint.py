@@ -194,6 +194,16 @@ class FeedCheckpoint(object):
     def _is_not_found(exc):
         return getattr(exc, "status", None) == 404
 
+    def splunkd_startup_time(self):
+        """splunkd's ``startup_time`` (epoch seconds, from ``server/info``),
+        or ``None`` when it cannot be read.  Used to tell a KV store that is
+        still starting after a restart from one that is down."""
+        try:
+            value = float(self.service.info["startup_time"])
+        except Exception:  # noqa: BLE001 - best effort only
+            return None
+        return value if value > 0 else None
+
     # ------------------------------------------------------------ API
 
     def get(self, feed):
@@ -260,8 +270,12 @@ class MemoryCheckpoint(FeedCheckpoint):
         self.docs = {}
         self.saves = []
         self.fail_on_save = None
+        self.startup_time = None  # see splunkd_startup_time
         for feed, state in (initial or {}).items():
             self.docs[feed] = _serialise(state)
+
+    def splunkd_startup_time(self):
+        return self.startup_time
 
     def get(self, feed):
         doc = self.docs.get(feed)

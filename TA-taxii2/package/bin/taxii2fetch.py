@@ -3,7 +3,7 @@
 
 Usage::
 
-    | taxii2fetch feed=<name> [limit=10] [added_after=<RFC3339>] [types=<t1,t2>]
+    | taxii2fetch feed=<name> [limit=10] [added_after=<RFC3339 or days>] [types=<t1,t2>]
     | taxii2fetch url=<URL> [account=<credential>] [api_root=<root>]
                   collection=<id or title> [limit=10] [added_after=...] [types=...]
                   [taxii_version=auto|2.0|2.1]
@@ -16,11 +16,15 @@ Returns one row per STIX object (at most ``limit``, capped at 1000):
 ``pattern_type``, ``valid_from``, ``valid_until``, ``revoked``, ``labels``
 and the observable fields ``threat_ip``, ``threat_domain``, ``threat_url``,
 ``threat_file_hash``, ``threat_email``, ``threat_file_name``,
-``threat_other`` (multivalue) are added.
+``threat_other`` (multivalue) and ``observables`` (one summary line such as
+``ip: 1.2.3.4; domain: evil.example``) are added.
 
 Read only: nothing is indexed and the feed checkpoint is never read or
-modified.  With ``feed=`` and no ``types=`` the feed's own object type
-filter applies; ``added_after`` is only sent when given.
+modified.  With ``feed=`` and no (or an empty) ``types=`` the feed's own
+object type filter applies; ``added_after`` is only sent when given (an RFC
+3339 timestamp, or a lookback in whole days such as ``7``; blank or ``0`` =
+no filter).  The "TAXII 2 Feed Sample" dashboard runs this command; parameter
+parsing is shared with the form's "Get sample" (``taxii2_common.sample``).
 """
 
 import import_declare_test  # noqa: F401 - puts the vendored lib/ on sys.path
@@ -31,9 +35,10 @@ import sys
 from splunklib.searchcommands import (Configuration, GeneratingCommand, Option, dispatch,
                                       validators)
 
-from taxii2_common import stix
+from taxii2_common import sample, stix
 from taxii2_common.client import TaxiiError, redact_url
-from taxii2_common.diagnostics import CommandSupport, UsageError, bool_str, split_list
+from taxii2_common.diagnostics import CommandSupport, UsageError, bool_str
+from taxii2_common.sample import iter_objects  # noqa: F401 - re-exported
 
 # Hard cap on the number of objects returned by one search.
 MAX_LIMIT = 1000
@@ -53,7 +58,7 @@ OUTPUT_FIELDS = (
     ("_time", "_raw", "type", "id", "name", "created", "modified", "date_added", "pattern",
      "pattern_type", "valid_from", "valid_until", "revoked", "labels") +
     tuple(field for _, field in OBSERVABLE_FIELDS) +
-    ("feed", "collection_id", "collection_title", "taxii_version")
+    ("observables", "feed", "collection_id", "collection_title", "taxii_version")
 )
 
 
@@ -87,20 +92,8 @@ def object_row(enriched):
     for key, field in OBSERVABLE_FIELDS:
         values = block.get(key) or []
         row[field] = [str(v) for v in values] if values else ""
+    row["observables"] = sample.observables_text(block)
     return dict((field, row[field]) for field in OUTPUT_FIELDS)
-
-
-def iter_objects(objects):
-    """Yield STIX objects, expanding embedded ``bundle`` wrappers (one level)."""
-    for obj in objects or []:
-        if not isinstance(obj, dict):
-            continue
-        if obj.get("type") == "bundle":
-            for inner in obj.get("objects") or []:
-                if isinstance(inner, dict):
-                    yield inner
-        else:
-            yield obj
 
 
 @Configuration(distributed=False)
@@ -126,8 +119,8 @@ class Taxii2FetchCommand(CommandSupport, GeneratingCommand):
             "max 1000).",
         default=DEFAULT_LIMIT, validate=validators.Integer(minimum=1))
     added_after = Option(
-        doc="**Syntax:** **added_after=***<RFC3339 timestamp>* **Description:** only objects "
-            "added after this time.")
+        doc="**Syntax:** **added_after=***<RFC3339 timestamp or days>* **Description:** only "
+            "objects added after this time (a number such as 7 means 7 days ago).")
     types = Option(
         doc="**Syntax:** **types=***<type1,type2>* **Description:** STIX types (match[type]).")
     taxii_version = Option(
@@ -143,23 +136,32 @@ class Taxii2FetchCommand(CommandSupport, GeneratingCommand):
         return max(1, int(limit))
 
     def normalised_added_after(self):
+        """RFC 3339 ``added_after`` (a lookback in days is converted), or None."""
         value = (self.added_after or "").strip()
-        if not value:
-            return None
-        epoch = stix.parse_timestamp(value)
-        if epoch is None:
-            raise UsageError("Invalid added_after '{0}'".format(value),
-                             hint="Use an RFC 3339 timestamp such as 2024-01-01T00:00:00Z.")
-        return stix.format_timestamp(epoch)
+        try:
+            return sample.parse_added_after(value)
+        except ValueError:
+            raise UsageError("Invalid added_after '{0}'".format(value[:100]),
+                             hint="Use an RFC 3339 timestamp such as 2024-01-01T00:00:00Z, "
+                                  "or a number of days such as 7.")
+
+    def requested_types(self):
+        """STIX types from ``types=`` (lower-cased), or [] when not given."""
+        try:
+            return sample.parse_types(self.types or "")
+        except ValueError as exc:
+            raise UsageError(str(exc).rstrip("."),
+                             hint="Example: types=\"indicator,malware\".")
 
     def _rows(self):
         from taxii2_common import config  # lazy: needs Splunk libraries
 
         limit = self.effective_limit()
         added_after = self.normalised_added_after()
+        types = self.requested_types()
         feed_name, feed = self.load_target(require_collection=True)
         meta = config.feed_meta(feed)
-        types = split_list(self.types) if self.types else list(meta.get("object_types") or [])
+        types = types or list(meta.get("object_types") or [])
 
         client = self.make_client(feed)
         root = client.resolve_api_root(feed.get("url"), feed.get("api_root") or None)

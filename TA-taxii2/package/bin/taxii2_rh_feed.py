@@ -8,8 +8,9 @@ the UCC-generated ``bin/ta_taxii2_rh_taxii2_feed.py`` (endpoint
 
 On create and edit (not on enable/disable) the handler:
 
-1. removes the form-only ``skip_verification`` checkbox from the payload (it
-   is never written to inputs.conf);
+1. removes the form-only ``skip_verification`` checkbox and the
+   ``sample_preview`` "Get sample" control from the payload (they are never
+   written to inputs.conf);
 2. unless that box was ticked or the feed is disabled, and when the parameters
    pass :func:`taxii2_common.config.validate_feed` (otherwise the normal
    validation reports them), resolves the API root and the collection on the
@@ -32,9 +33,13 @@ import import_declare_test  # noqa: F401 - puts the vendored lib/ on sys.path
 from splunk import admin
 from splunktaucclib.rest_handler.admin_external import AdminExternalHandler
 
-from taxii2_common import config, lookup
+from taxii2_common import config, lookup, sample
 from taxii2_common.client import TaxiiError, ensure_trailing_slash, redact_url
 from taxii2_rh_lookup import caller_capabilities, get_logger
+
+
+# Fields of the feed form that are never stored in inputs.conf.
+FORM_ONLY = (lookup.SKIP_FIELD, sample.FORM_FIELD)
 
 
 class Taxii2FeedHandler(AdminExternalHandler):
@@ -68,8 +73,11 @@ class Taxii2FeedHandler(AdminExternalHandler):
     # ------------------------------------------------------------------ helpers
 
     def _pop_skip(self):
+        """Remove the form-only fields; return whether "save without verifying"
+        was ticked."""
         if self.payload is None:
             return False
+        self.payload.pop(sample.FORM_FIELD, None)
         return config.is_true(self.payload.pop(lookup.SKIP_FIELD, None))
 
     def _check_api_root_kept(self, stored, payload):
@@ -112,7 +120,7 @@ class Taxii2FeedHandler(AdminExternalHandler):
             # any payload carrying it as an enable/disable toggle and would
             # then drop the edit (seen in E2E).
             return [f.name for f in model.fields
-                    if f.name not in (lookup.SKIP_FIELD, "disabled")]
+                    if f.name not in FORM_ONLY + ("disabled",)]
         except Exception:  # noqa: BLE001 - fall back to "send what you post"
             return []
 

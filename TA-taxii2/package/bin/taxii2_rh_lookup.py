@@ -62,19 +62,23 @@ def caller_capabilities(session_key):
     return lookup.capabilities_from_context(json.loads(content))
 
 
-def require_capability(session_key, logger):
+LOOKUP_DENIED = (
+    "Listing TAXII API roots and collections requires the '{0}' capability "
+    "(it uses a stored credential). Type the value instead, or ask an "
+    "administrator.".format(lookup.REQUIRED_CAPABILITY))
+
+
+def require_capability(session_key, logger, denied=LOOKUP_DENIED, action="the lookup"):
     """Fail closed unless the caller holds ``list_storage_passwords``."""
     try:
         capabilities = caller_capabilities(session_key)
     except Exception as exc:  # noqa: BLE001
         logger.error("action=capability_check status=error error=\"%s\"",
                      exc.__class__.__name__)
-        raise _Forbidden("Could not determine your capabilities; the lookup was refused.")
-    if not lookup.has_capability(capabilities):
         raise _Forbidden(
-            "Listing TAXII API roots and collections requires the '{0}' capability "
-            "(it uses a stored credential). Type the value instead, or ask an "
-            "administrator.".format(lookup.REQUIRED_CAPABILITY))
+            "Could not determine your capabilities; {0} was refused.".format(action))
+    if not lookup.has_capability(capabilities):
+        raise _Forbidden(denied)
 
 
 class LookupHandler(admin.MConfigHandler):

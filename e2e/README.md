@@ -9,8 +9,9 @@ with Playwright, the way an admin would set up a feed.
 | `run_mock_taxii.sh` | Creates a test CA and a `localhost` server certificate in `e2e/certs/` (gitignored). Copies `tests/mock_taxii_server.py` and `https_mock.py` into the container. Starts the mock server there in the background on `https://localhost:8443`, then checks it with `curl --cacert`. `run_mock_taxii.sh stop` stops it. |
 | `https_mock.py` | A standalone HTTPS wrapper around `MockTaxiiServer`. It binds a fixed port and advertises `localhost` URLs. It serves TAXII 2.1 discovery at `/taxii2/` and 2.0 at `/taxii/`, with Basic auth `taxii` / `taxiipass`. It holds 50 objects (indicators plus every 5th object as `malware`) in the readable **Indicators** collection, and has a **Restricted** collection (`can_read=false`). `date_added` starts 2 days ago, so the default 30-day lookback ingests everything. |
 | `install_app.sh [pkg.tar.gz]` | Runs `splunk install app -update 1` in the container, restarts Splunk, then waits for `:8089` and `:8000`. |
-| `ui_create.js [--reset] [--headed] [--no-run-risky]` | Uses Playwright (Chromium, deviceScaleFactor 2) to: log in, dismiss the first-login modals, add credential `taxii_basic` (TAXII server URL, Basic auth plus the CA PEM), add feed `demo_feed` (URL, credential, API root and collection), set interval 60 and index main. It first saves with the unreadable **Restricted** collection and expects a verify-on-save error in the form (`09_verify_error.png`), then saves with **Indicators**. It then edits the feed: switching the TAXII version to 2.1 must keep the chosen API root and collection (form hook), and the update (interval 120, TAXII 2.1) is checked over REST, then set back (`10_edit_feed.png`) and opens the troubleshooting and overview dashboards. Screenshots go to `docs/screenshots/01..10_*.png`. When a step fails, its DOM and screenshot are dumped to `e2e/output/` (gitignored). |
-| `verify.sh` | Uses REST on `:8089` to run `\| taxii2test feed=demo_feed`, `\| taxii2feeds` and `index=main sourcetype=taxii2:stix \| stats count by stix_type` (polling up to 3 min). It checks that the form's lookup endpoints refuse the credential for a foreign origin (HTTP 400) and accept its own server, and that a REST edit blanking the stored API root is refused. It also greps the `ta_taxii2*.log` files and `splunkd.log` for errors and prints a PASS/FAIL summary. Exits non-zero if any check fails. |
+| `ui_create.js [--reset] [--headed] [--no-run-risky]` | Uses Playwright (Chromium, deviceScaleFactor 2) to: log in, dismiss the first-login modals, add credential `taxii_basic` (TAXII server URL, Basic auth plus the CA PEM), add feed `demo_feed` (URL, credential, API root and collection), set interval 60 and index main. It first saves with the unreadable **Restricted** collection and expects a verify-on-save error in the form (`09_verify_error.png`), then saves with **Indicators**. It then edits the feed: switching the TAXII version to 2.1 must keep the chosen API root and collection (form hook), and the update (interval 120, TAXII 2.1) is checked over REST, then set back (`10_edit_feed.png`). Finally it opens the troubleshooting and overview dashboards. Screenshots go to `docs/screenshots/01..10_*.png`. When a step fails, its DOM and screenshot are dumped to `e2e/output/` (gitignored). It also exports its helpers for `ui_sample.js`. |
+| `ui_sample.js [--headed] [--no-run-risky]` | Tests **Get sample** in the browser against the `demo_feed` / `taxii_basic` that `ui_create.js` created. (a) In *Create New Input*, clicking with an empty form must ask for the URL and collection. It then fills the credential and URL, picks the API root and **Indicators** from the live lists, gets 5 objects, expands one object's raw JSON (which must parse) and takes `11_form_get_sample.png`. (d) With **Restricted** chosen, it must show the friendly `can_read is false` error with its hint and no rows (`13_sample_error.png`); the form is then cancelled and no feed may exist afterwards. (b) In the edit form of `demo_feed` it gets 10 objects, clicks Update, and checks over REST that the stanza has no sample field. (c) It follows the Inputs table's **Get sample** link (the href is checked), clicks **Run Query Anyway**, and checks the dashboard: 10 objects, 10 table rows, 10 raw events and an `indicator` type. Then it takes `12_feed_sample_page.png`. It records browser console errors and page errors. Any that come from the add-on fail the run, except the expected HTTP 400 of step (d) and splunkd's 403 for the risky search before it is confirmed. |
+| `verify.sh` | Uses REST on `:8089` to run `\| taxii2test feed=demo_feed`, `\| taxii2feeds` and `index=main sourcetype=taxii2:stix \| stats count by stix_type` (polling up to 3 min). It checks that the form's lookup endpoints refuse the credential for a foreign origin (HTTP 400) and accept its own server, and that a REST edit blanking the stored API root is refused. It checks **Get sample** (`ta_taxii2_sample`): a saved-feed sample (3 objects with type, id and raw JSON; `more=1`), `limit=500` capped at 100, a sample with unsaved form values, refusal (400) of the credential for a foreign origin, the unreadable collection (400 with hint), and `feed=` combined with `url=` (400). While these run the feed is disabled. The `\| taxii2feeds` checkpoint fields (`added_after`, `objects_total`, `last_run`) and the `taxii2:stix` event count must be the same before and after: no checkpoint change and nothing indexed. It also greps the `ta_taxii2*.log` files (since splunkd started) and `splunkd.log` for errors and prints a PASS/FAIL summary. Exits non-zero if any check fails. |
 
 ## Prerequisites
 
@@ -33,7 +34,8 @@ with Playwright, the way an admin would set up a feed.
 VENV=/path/to/venv DIST_DIR=/tmp/dist bash scripts/build.sh
 e2e/run_mock_taxii.sh                     # mock TAXII server over HTTPS, inside the container
 e2e/install_app.sh /tmp/dist/TA-taxii2-1.0.0.tar.gz
-node e2e/ui_create.js --reset             # UI walkthrough + screenshots
+node e2e/ui_create.js --reset             # UI walkthrough + screenshots 01-10
+node e2e/ui_sample.js                     # Get sample in the browser + screenshots 11-13
 e2e/verify.sh                             # REST checks + log scan
 ```
 
@@ -45,7 +47,7 @@ the container is recreated, run `run_mock_taxii.sh` again.
 
 - All scripts: `CONTAINER` (default `splunk`) and `SPLUNK_PASSWORD` (default `Chang3d!Pass`).
 - `run_mock_taxii.sh`: `MOCK_PORT`, `MOCK_USER`, `MOCK_PASS`, `NUM_OBJECTS`, `MOCK_PYTHON` (default `splunk cmd python3`).
-- `ui_create.js`: `SPLUNK_WEB`, `SPLUNK_MGMT`, `FEED_URL`, `FEED_NAME`, `CRED_NAME`, `CA_PEM`. By default `CA_PEM` is the path written to `e2e/certs/ca_path.txt`.
+- `ui_create.js`, `ui_sample.js`: `SPLUNK_WEB`, `SPLUNK_MGMT`, `FEED_URL`, `FEED_NAME`, `CRED_NAME`, `CA_PEM`. By default `CA_PEM` is the path written to `e2e/certs/ca_path.txt`.
 - `verify.sh`: `FEED_NAME`, `INDEX`, `WAIT_SECONDS`, `EXPECTED_MIN`.
 
 ## Notes
@@ -68,5 +70,12 @@ the container is recreated, run `run_mock_taxii.sh` again.
   feed's KV store checkpoint with `| taxii2reset` (deleting a feed keeps its
   checkpoint by design), before recreating them. Each reset makes UCC log a 404 for objects that do not exist,
   and `verify.sh` ignores those lines, as well as the ERROR splunkd logs for the
-  intended verify-on-save rejection. `verify.sh` scans `splunkd.log` only from the
-  last `Splunkd starting` line, so errors from earlier installs are not counted.
+  intended verify-on-save rejection and the intended *Get sample* error for the
+  *Restricted* collection. `verify.sh` scans `splunkd.log` only from the last
+  `Splunkd starting` line, and the `ta_taxii2*.log` files only from splunkd's
+  start time, so errors from earlier runs are not counted.
+- **Mock dates.** `https_mock.py` starts its objects' `date_added` at the
+  current time minus 2 days, rounded to the millisecond (the precision the server
+  reports), so `added_after=<last date added>` really excludes the last object
+  and later polls ingest nothing new. Restarting the mock creates new dates, so
+  the feed ingests the 50 objects again (as new objects).

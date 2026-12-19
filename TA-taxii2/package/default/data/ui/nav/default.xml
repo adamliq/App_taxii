@@ -1,5 +1,6 @@
 <nav search_view="search">
     <view name="inputs" default="true" />
+    <view name="taxii2_sample" />
     <view name="configuration" />
     <view name="taxii2_overview" />
     <view name="taxii2_troubleshooting" />

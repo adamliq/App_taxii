@@ -12,7 +12,7 @@ from mock_taxii_server import INDICATORS_ID, MockTaxiiServer
 from taxii2_common import SOURCETYPE, stix
 from taxii2_common.checkpoint import NEXT_TOKEN_ADDED_AFTER, MemoryCheckpoint
 from taxii2_common.client import ObjectPage, TaxiiClient, TaxiiError, step_back
-from taxii2_common.feed_runner import FeedRunner, kv, record_failure
+from taxii2_common.feed_runner import KVSTORE_STARTUP_GRACE, FeedRunner, kv, record_failure
 
 # All mock objects are added on 2024-01-01 between 00:00 and 00:24 (UTC).
 NOW = stix.parse_timestamp("2024-01-10T00:00:00Z")
@@ -425,6 +425,55 @@ def test_checkpoint_read_failure_does_not_poll(server):
     assert "RuntimeError" in state["last_error"]
     assert writer.events == [] and server.requests == []
     assert cp.saves == []
+
+
+class _Unavailable(MemoryCheckpoint):
+    def get(self, feed):
+        exc = RuntimeError("HTTP 503 Service Unavailable -- KV Store is initializing")
+        exc.status = 503
+        raise exc
+
+
+def _run_503(server, caplog, startup_time):
+    caplog.clear()
+    cp = _Unavailable()
+    cp.startup_time = startup_time
+    with caplog.at_level(logging.DEBUG, logger="test"):
+        state, writer, _ = run_once(server, cp)
+    assert writer.events == [] and server.requests == [] and cp.saves == []
+    return state
+
+
+def test_checkpoint_kvstore_503_after_startup_grace_is_an_error(server, caplog):
+    # A KV store that stays down (503 long after splunkd started, or start
+    # time unknown) is logged as status=error on every run, so the
+    # poll-failure alert and the troubleshooting error panel see it.
+    for startup in (None, NOW - KVSTORE_STARTUP_GRACE - 5, NOW - 86400):
+        for _ in range(2):  # every interval (a new run) is an error again
+            state = _run_503(server, caplog, startup)
+            assert state["last_status"] == "error"
+            assert "KV store not ready (HTTP 503)" in state["last_error"]
+            assert "kvstore/status" in state["last_hint"]
+            errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+            assert any("status=error" in m and "http_status=503" in m for m in errors)
+            assert not any("status=skipped" in r.getMessage() for r in caplog.records)
+
+
+def test_checkpoint_kvstore_503_right_after_startup_skips_with_warning(server, caplog):
+    state = _run_503(server, caplog, NOW - 30)
+    assert state.get("last_status") is None
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("status=skipped" in m and "reason=kvstore_not_ready" in m for m in warnings)
+
+
+def test_splunkd_startup_time_is_best_effort():
+    class Svc(object):
+        info = {"startup_time": "1700000000"}
+
+    from taxii2_common.checkpoint import FeedCheckpoint
+    assert FeedCheckpoint(service=Svc()).splunkd_startup_time() == 1700000000.0
+    assert FeedCheckpoint(service=object()).splunkd_startup_time() is None
 
 
 def test_checkpoint_save_failure_is_reported(server):

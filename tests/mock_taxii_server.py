@@ -220,7 +220,12 @@ class MockTaxiiServer(object):
         self.api_key_header = api_key_header
         self.other_types = other_types
         self.include_date_added = include_date_added
-        self.base_date = base_date or _DEFAULT_BASE
+        # date_added values are kept at millisecond precision, the precision
+        # the server advertises (format_ts, X-TAXII-Date-Added-*): with a
+        # finer base date (e.g. now()), added_after=<last date added> would
+        # still match the last object and every poll would get it again.
+        base = base_date or _DEFAULT_BASE
+        self.base_date = base.replace(microsecond=base.microsecond // 1000 * 1000)
         self.max_page_size = max_page_size
         self.retry_after = retry_after
         self.always_status = always_status
@@ -297,7 +302,9 @@ class MockTaxiiServer(object):
                 else:
                     start = self.base_date
             for i, obj in enumerate(objs):
-                self._records.append((start + step * i, copy.deepcopy(obj)))
+                when = start + step * i
+                when = when.replace(microsecond=when.microsecond // 1000 * 1000)
+                self._records.append((when, copy.deepcopy(obj)))
 
     @property
     def objects(self):

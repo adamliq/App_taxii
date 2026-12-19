@@ -48,6 +48,8 @@ TA-taxii2/
       taxii2_rh_api_roots.py      REST ta_taxii2_api_roots   (feed form API root dropdown)
       taxii2_rh_collections.py    REST ta_taxii2_collections (feed form collection dropdown)
       taxii2_common/lookup.py     Splunk-free logic of the guided create UI (unit tested)
+      taxii2_common/sample.py     Splunk-free logic of "Get sample" (unit tested)
+      taxii2_rh_sample.py         REST handler ta_taxii2_sample
       taxii2_common/__init__.py   constants (below)
       taxii2_common/client.py     TAXII 2.0/2.1 HTTP client
       taxii2_common/stix.py       STIX object handling + pattern → observables
@@ -67,11 +69,14 @@ TA-taxii2/
       data/ui/nav/default.xml     (UCC nav + our dashboards)
       data/ui/views/taxii2_overview.xml
       data/ui/views/taxii2_troubleshooting.xml
+      data/ui/views/taxii2_sample.xml      ("TAXII 2 Feed Sample")
+    appserver/static/js/build/custom/
+      feed_form_hook.js  sample_preview.js (form control)  sample_link_cell.js (table cell)
     metadata/default.meta         (replaces UCC's generated one: app-wide [] stanza plus
                                    admin/sc_admin-only access to the diagnostic commands)
 tests/
   conftest.py  mock_taxii_server.py  test_client.py  test_stix.py
-  test_feed_runner.py  test_diagnostics.py  test_lookup.py
+  test_feed_runner.py  test_diagnostics.py  test_lookup.py  test_sample.py
 scripts/build.sh                  ucc-gen build + package + appinspect
 ```
 
@@ -253,7 +258,8 @@ python.version = python3  python.required = 3.9, 3.13
 The UCC-generated `bin/ta_taxii2_rh_taxii2_feed.py` imports the class and
 passes it to `admin_external.handle`. `Taxii2FeedHandler(AdminExternalHandler)`:
 
-1. pops `skip_verification` from the payload (create and edit);
+1. pops `skip_verification` and `sample_preview` (`FORM_ONLY`) from the
+   payload (create and edit);
 2. edit: only when the payload has no `disabled` (enable/disable toggles are
    never verified). An edit that blanks a stored `api_root` while the URL is
    unchanged is refused (HTTP 400). Fields of the endpoint model that were not sent are
@@ -446,6 +452,19 @@ is bound to the app the search runs in (e.g. `search`), where the KV store
 collection does not exist; they use `FeedCheckpoint(session_key=...,
 server_uri=searchinfo.splunkd_uri)` (owner nobody, app TA-taxii2).
 
+If the checkpoint cannot be read, `FeedRunner.run` does not poll, because it
+would ingest the whole lookback again, and the checkpoint is not saved. A read
+failure is logged as `status=error` (so the "TAXII 2 feed poll failed" alert and
+the troubleshooting error panel see it), with one exception: an HTTP 503 (KV
+store not ready) within `KVSTORE_STARTUP_GRACE` (600 s) of splunkd's
+`startup_time` (`server/info`, read by `FeedCheckpoint.splunkd_startup_time`)
+is the KV store still starting after a restart and is logged as a WARNING
+(`status=skipped reason=kvstore_not_ready`). A 503 later than that, or when the
+startup time cannot be read, is an error ("KV store not ready (HTTP 503)") whose
+hint points to `| rest /services/kvstore/status`, so a KV store that stays down
+raises the alert on every interval. (Each interval runs in a new process, so the
+grace period is based on splunkd's start time, not on an in-memory counter.)
+
 ## feed_runner.py — public interface
 
 ```python
@@ -516,6 +535,93 @@ Returns ordered rows `{"step": int, "check": str, "status": "PASS"|"WARN"|"FAIL"
 10. `checkpoint` – when checkpoint_state given: last run/status/error and added_after.
 Later steps are SKIP when a prerequisite fails. Never include secrets in details.
 
+## Get sample
+
+Three ways to look at a feed's data without indexing it or touching its
+checkpoint; all need `list_storage_passwords` and make a single objects
+request (one page, `limit` objects).
+
+### Endpoint `ta_taxii2_sample` (`bin/taxii2_rh_sample.py`, `taxii2_common/sample.py`)
+
+* Registered like the lookups (`options.restHandlers`, `capabilities.get =
+  list_storage_passwords` in restmap.conf, exposed GET in web.conf); the
+  handler also checks the capability in code (`taxii2_rh_lookup.require_capability`,
+  fail closed).
+* Parameters (`sample.SAMPLE_ARGS`): `feed=<saved feed>` **or** `url`,
+  `account`, `taxii_version`, `use_proxy`, `api_root`, `collection` (both →
+  400); `limit` (default 10, capped at 100), `types` (validated STIX type
+  names; default the saved feed's `object_types`), `added_after` (RFC 3339 or
+  whole days; blank/0 = none).
+* `sample.run_sample`: validates everything, then
+  `config.check_account_binding` (credential only to its own server or a
+  feed's server, before any outbound request), builds the client with
+  `timeout = min(feed timeout, 10)` and `max_retries=0`, `fetch_sample`:
+  `resolve_api_root` + `resolve_collection` (`can_read: false` refused),
+  first page of `iter_object_pages(page_size=limit)`, bundles expanded,
+  `more = page.more or more objects than limit`. Never touches
+  `checkpoint.py` or writes events.
+* Response entries: `000000` = summary (`kind=summary`, count, limit, more,
+  taxii_version, api_root (redacted), collection id/title, types,
+  added_after, date_added_first/last, elapsed_ms, feed); `000001`… = objects
+  (`kind=object`, `sample.summarize_object`: type, `stix_id`, `stix_name`
+  (`id`/`name` are reserved in EAI entries), times, pattern, observables from
+  `stix.extract_observables` with the same rule as `stix.enrich`, `raw` =
+  indented JSON cut at 20 KB). Every row value is bounded (`MAX_SHORT_CHARS`
+  300 for ids/types/timestamps, `MAX_PATTERN_CHARS` 2,000, `MAX_FIELD_CHARS` /
+  `MAX_OBSERVABLES_CHARS` 1,000), and `fetch_sample` stops adding rows once
+  their values total `MAX_SAMPLE_CHARS` (4 MB), setting `truncated=1`,
+  `more=1` and `count` to the rows returned. Errors: `ValueError` → 400 text,
+  `TaxiiError` → 400 `Could not get a sample: <message> (HTTP n). <hint>`,
+  other → 500 with class name only. Log: `ta_taxii2_rest.log action=sample`.
+
+### Form control `sample_preview` (UCC `type: custom`)
+
+* Entity `{"type": "custom", "field": "sample_preview", "options": {"type":
+  "external", "src": "sample_preview"}}` in the *Collection* group;
+  `appserver/static/js/build/custom/sample_preview.js`. UCC 6.6.1 loads it with
+  `import(<build>/custom/sample_preview.js)` and calls
+  `new Control(globalConfig, el, data, setValue, util)` then `render()` once;
+  `data` is only `{value, mode, serviceName}` at open time.
+* **Reading the form values**: `util` is the form's
+  `{setState, setErrorFieldMsg, clearAllErrorMsg, setErrorMsg}`;
+  `util.setState(updater)` calls React `setState(prev => updater(prev))` on
+  the form, so on click the control passes an updater that copies
+  `prev.data[field].value` for url, account, taxii_version, use_proxy,
+  api_root, collection, object_types and returns `null` (React: no update, no
+  re-render). Verified in Splunk 9.4 by `e2e/ui_sample.js` (create and edit
+  mode).
+* Never calls `setValue`; `Taxii2FeedHandler` pops `sample_preview` (with
+  `skip_verification`, `FORM_ONLY`) and excludes it from the edit
+  completion, so it never reaches inputs.conf (UCC still lists it in the
+  generated inputs.conf.spec, like `skip_verification`).
+* Calls `GET /<locale>/splunkd/__raw/servicesNS/nobody/TA-taxii2/ta_taxii2_sample?output_mode=json&count=0&…`
+  (`<locale>` = path before `/app/`), sends `X-Splunk-Form-Key` from the
+  `splunkweb_csrf_token_<port>` cookie when present (GET needs none). Plain
+  DOM: values only via `textContent`; no `innerHTML`, eval or external URLs
+  (tested).
+
+### Inputs table link (UCC `customCell`)
+
+UCC 6.6.1 table options: `actions` = edit/delete/clone/`search` (the
+`search` action is hard-wired to `index=_internal source=*<name>*`, not
+configurable), `customRow` (replaces the whole *more info* block) and per
+column `customCell`. The add-on adds a header column *Sample* (`field:
+sample_link`, not a stanza field) with `customCell: sample_link_cell`:
+`new Cell(globalConfig, serviceName, el, row, field)`, `render()` on each
+render → a link `/<locale>/app/TA-taxii2/taxii2_sample?form.feed=<encoded
+name>`.
+
+### Dashboard `taxii2_sample.xml` ("TAXII 2 Feed Sample", nav after Inputs)
+
+Inputs feed (`| taxii2feeds`), limit 10/25/50/100, types and added_after text
+(empty text inputs give `types=""`, which `taxii2fetch` treats as "not
+given"). One base search `| taxii2fetch feed=$feed|s$ limit=$limit$
+types=$types|s$ added_after=$added_after|s$` with post-process panels (count,
+types, collection, table type/name/modified/observables/pattern/id, raw
+events), so one outbound request per submit. `taxii2fetch` accepts
+`added_after` in days and emits an `observables` summary field
+(`sample.observables_text`).
+
 ## Custom search commands (splunklib.searchcommands, protocol v2, `chunked = true`)
 
 All generating commands (`@Configuration(type="reporting")` not needed —
@@ -528,7 +634,7 @@ All generating commands (`@Configuration(type="reporting")` not needed —
 | `taxii2test` | `feed=<name>` **or** `url=… [account=…] [api_root=…] [collection=…] [taxii_version=auto] [use_proxy=f]`; `sample=1` | diagnostics rows |
 | `taxii2discover` | `feed=` or `url=` + `account=`, `taxii_version=` | one row per API root: url, title, description, versions, max_content_length, is_default |
 | `taxii2collections` | `feed=` or `url=` + `account=` + `api_root=` | one row per collection: id, title, description, can_read, can_write, media_types |
-| `taxii2fetch` | `feed=` or (`url`,`account`,`collection`,`api_root`); `limit=10` (max 1000); `added_after=` ; `types=` | one row per STIX object, `_raw` = JSON, plus `type`, `id`, `name`, `created`, `modified`, `pattern`, observables. Does NOT touch checkpoints or index anything. |
+| `taxii2fetch` | `feed=` or (`url`,`account`,`collection`,`api_root`); `limit=10` (max 1000); `added_after=` (RFC 3339 or days); `types=` (empty = feed's types) | one row per STIX object, `_raw` = JSON, plus `type`, `id`, `name`, `created`, `modified`, `pattern`, observables (`threat_*` and an `observables` summary). Does NOT touch checkpoints or index anything. |
 | `taxii2reset` | `feed=<name>` required, `added_after=` optional | deletes (or sets) the checkpoint; returns the old + new state. |
 
 `taxii2test`, `taxii2discover`, `taxii2collections`, `taxii2fetch` and

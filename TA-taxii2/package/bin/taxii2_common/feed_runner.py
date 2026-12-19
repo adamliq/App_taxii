@@ -71,6 +71,12 @@ _JSON_SEPARATORS = (",", ":")
 # clock (minus this margin, for clock skew) is used as the high-water mark.
 LOCAL_CLOCK_MARGIN = 300
 
+# A KV store 503 within this many seconds of splunkd's startup is the KV store
+# still starting: the run is skipped with a WARNING.  Later (or when the
+# startup time cannot be read) it is an error like any other checkpoint read
+# failure, so a KV store that stays down raises the poll-failure alert.
+KVSTORE_STARTUP_GRACE = 600
+
 
 # ---------------------------------------------------------------------------
 # Logging helpers
@@ -317,6 +323,31 @@ class FeedRunner(object):
             # Without the checkpoint we would re-ingest the whole lookback:
             # do not poll at all.
             state = {"feed": self.feed_name, "last_run": start}
+            if getattr(exc, "status", None) == 503:
+                # splunkd answers 503 while the KV store is starting (right
+                # after a restart) but also while it is down or degraded.
+                uptime = self._splunkd_uptime()
+                if uptime is not None and 0 <= uptime < KVSTORE_STARTUP_GRACE:
+                    self.state = state
+                    self.logger.warning("%s", kv(
+                        feed=self.feed_name, action="poll", status="skipped",
+                        reason="kvstore_not_ready", http_status=503,
+                        splunkd_uptime_s=int(uptime),
+                        message="the KV store is still starting (Splunk started {0} s ago); "
+                                "this run was skipped and the feed is polled at the next "
+                                "interval".format(int(uptime))))
+                    return state
+                # Past the startup grace (or unknown): an error, so the
+                # poll-failure alert and the troubleshooting panel see it.
+                exc = TaxiiError(
+                    "KV store not ready (HTTP 503): the checkpoint could not be read, "
+                    "so this run did not poll",
+                    status=503,
+                    hint="The KV store is not ready although Splunk started more than "
+                         "10 minutes ago (or its start time could not be read). If this "
+                         "persists past startup, check the KV store status "
+                         "(| rest /services/kvstore/status) and splunkd.log (mongod); the "
+                         "feed is polled again at the next interval")
             return self._finish_error(state, exc, start, save=False)
         self._remember_loaded(previous)
 
@@ -559,6 +590,19 @@ class FeedRunner(object):
             message="the checkpoint was reset while this poll was running; the poll "
                     "stopped without saving and the next one starts from the reset"))
         return state
+
+    def _splunkd_uptime(self):
+        """Seconds since splunkd started, or ``None`` when unknown."""
+        reader = getattr(self.checkpoint, "splunkd_startup_time", None)
+        if reader is None:
+            return None
+        try:
+            started = reader()
+        except Exception:  # noqa: BLE001 - best effort only
+            return None
+        if started is None:
+            return None
+        return self.now() - float(started)
 
     def _finish_error(self, state, exc, start, save=True):
         """Record an error in ``state``, persist it and log the summary."""

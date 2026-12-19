@@ -4,7 +4,9 @@
 #   | taxii2test feed=demo_feed
 #   | taxii2feeds
 #   search index=main sourcetype=taxii2:stix | stats count by stix_type   (polls up to ~3 min)
-# and greps splunkd.log / ta_taxii2 logs in the container for errors.
+#   GET ta_taxii2_sample ("Get sample"): success, limit cap, refusals, and
+#       no checkpoint change / nothing indexed (feed disabled meanwhile)
+# and greps splunkd.log / ta_taxii2 logs (current Splunk start) for errors.
 #
 # Environment: SPLUNK_MGMT (https://localhost:8089), SPLUNK_USER (admin),
 #   SPLUNK_PASSWORD (Chang3d!Pass), FEED_NAME (demo_feed), INDEX (main),
@@ -153,22 +155,148 @@ else
     bad "no taxii2:stix events in index=${INDEX} after ${WAIT_SECONDS}s"
 fi
 
+# --- 3b. "Get sample" (GET ta_taxii2_sample) ---------------------------------------
+# The sample is read only: it must not change the feed's checkpoint or index
+# anything.  The feed is disabled meanwhile so its own polls cannot change
+# either, and re-enabled afterwards.
+SAMPLE_EP="${MGMT}/servicesNS/nobody/${APP}/ta_taxii2_sample"
+sample() {  # args: curl -d/--data-urlencode pairs; prints "<http status> <body>"
+    curl -ks -u "${AUTH}" -o /tmp/ta_taxii2_sample.$$ -w '%{http_code}' -G "${SAMPLE_EP}" \
+        -d output_mode=json -d count=0 "$@"
+    printf ' '; tr -d '\n' < /tmp/ta_taxii2_sample.$$; rm -f /tmp/ta_taxii2_sample.$$
+}
+sample_summary() {  # stdin: "<status> <json>"; prints "count=.. limit=.. more=.. objects=.. version=.."
+    python3 -c '
+import json, sys
+raw = sys.stdin.read().split(" ", 1)[1]
+try:
+    entries = json.loads(raw).get("entry", [])
+except ValueError:
+    print("non-json"); sys.exit(0)
+summary = [e["content"] for e in entries if e["content"].get("kind") == "summary"]
+objects = [e["content"] for e in entries if e["content"].get("kind") == "object"]
+s = summary[0] if summary else {}
+bad = [o.get("stix_id") for o in objects if not (o.get("type") and o.get("stix_id") and o.get("raw"))]
+print("count=%s limit=%s more=%s objects=%d version=%s collection=%s incomplete=%d" % (
+    s.get("count"), s.get("limit"), s.get("more"), len(objects), s.get("taxii_version"),
+    s.get("collection_title"), len(bad)))
+'
+}
+cp_state() {  # checkpoint fields of the feed that a poll would change
+    search "| taxii2feeds | search name=\"${FEED}\" | eval cp=added_after.\"|\".objects_total.\"|\".last_run | fields cp" -1m | field_values cp
+}
+event_count() {
+    search "search index=${INDEX} sourcetype=taxii2:stix | stats count" 0 | field_values count
+}
+feed_toggle() {  # $1 = enable|disable (UCC handlers take disabled=0/1, like the UI toggle)
+    local flag=0; [ "$1" = "disable" ] && flag=1
+    curl -ks -u "${AUTH}" -o /dev/null -w '%{http_code}' \
+        "${MGMT}/servicesNS/nobody/${APP}/ta_taxii2_taxii2_feed/${FEED}" -d "disabled=${flag}"
+}
+log "GET ta_taxii2_sample (feed ${FEED} disabled meanwhile: HTTP $(feed_toggle disable))"
+sleep 5
+cp_before=$(cp_state); ev_before=$(event_count)
+
+res=$(sample -d "feed=${FEED}" -d limit=3)
+sum=$(printf '%s' "${res}" | sample_summary)
+log "feed=${FEED} limit=3 -> ${res%% *} ${sum}"
+if [ "${res%% *}" = "200" ] && printf '%s' "${sum}" | grep -q '^count=3 limit=3 more=1 objects=3 version=2\.[01] .* incomplete=0$'; then
+    ok "sample of ${FEED}: 3 objects with type/id/raw, more=1"
+else
+    bad "sample of ${FEED} failed: ${res:0:300}"
+fi
+
+res=$(sample -d "feed=${FEED}" -d limit=500)
+sum=$(printf '%s' "${res}" | sample_summary)
+log "feed=${FEED} limit=500 -> ${res%% *} ${sum}"
+if [ "${res%% *}" = "200" ] && printf '%s' "${sum}" | grep -q '^count=[0-9]* limit=100 ' \
+        && [ "$(printf '%s' "${sum}" | sed -E 's/^count=([0-9]+).*/\1/')" -le 100 ]; then
+    ok "sample limit capped at 100"
+else
+    bad "sample limit not capped: ${sum}"
+fi
+
+res=$(sample --data-urlencode "url=${FEED_URL}" --data-urlencode "account=${CRED}" \
+    -d collection=Indicators -d limit=2 -d types=indicator -d added_after=30)
+sum=$(printf '%s' "${res}" | sample_summary)
+log "form values (url, account, collection=Indicators, types=indicator) -> ${res%% *} ${sum}"
+if [ "${res%% *}" = "200" ] && printf '%s' "${sum}" | grep -q '^count=2 limit=2 .*collection=Indicators incomplete=0$'; then
+    ok "sample with unsaved form values"
+else
+    bad "sample with unsaved form values failed: ${res:0:300}"
+fi
+
+res=$(sample --data-urlencode "url=https://localhost:9443/taxii2/" --data-urlencode "account=${CRED}" -d collection=Indicators)
+log "foreign origin -> $(printf '%s' "${res}" | cut -c1-300)"
+if [ "${res%% *}" = "400" ] && printf '%s' "${res}" | grep -q "is not configured for"; then
+    ok "sample refuses credential ${CRED} for a foreign origin (400)"
+else
+    bad "sample did not refuse credential ${CRED} for a foreign origin"
+fi
+
+res=$(sample --data-urlencode "url=${FEED_URL}" --data-urlencode "account=${CRED}" -d collection=Restricted)
+log "unreadable collection -> $(printf '%s' "${res}" | cut -c1-300)"
+if [ "${res%% *}" = "400" ] && printf '%s' "${res}" | grep -q "Could not get a sample: .*can_read is false"; then
+    ok "sample reports an unreadable collection (400 with hint)"
+else
+    bad "sample did not report the unreadable collection"
+fi
+
+res=$(sample -d "feed=${FEED}" --data-urlencode "url=${FEED_URL}")
+if [ "${res%% *}" = "400" ] && printf '%s' "${res}" | grep -q "not both"; then
+    ok "sample refuses feed= together with connection settings (400)"
+else
+    bad "sample accepted feed= with url=: ${res:0:300}"
+fi
+
+sleep 10
+cp_after=$(cp_state); ev_after=$(event_count)
+log "checkpoint (added_after|objects_total|last_run): before=${cp_before} after=${cp_after}"
+log "taxii2:stix events in index=${INDEX}: before=${ev_before} after=${ev_after}"
+if [ -n "${cp_before}" ] && [ "${cp_before}" = "${cp_after}" ]; then
+    ok "sample left the checkpoint unchanged"
+else
+    bad "checkpoint changed during the sample checks"
+fi
+if [ -n "${ev_before}" ] && [ "${ev_before}" = "${ev_after}" ]; then
+    ok "sample indexed nothing (${ev_after} events before and after)"
+else
+    bad "events were indexed during the sample checks (${ev_before} -> ${ev_after})"
+fi
+log "feed ${FEED} re-enabled: HTTP $(feed_toggle enable)"
+
 # --- 4. logs ---
 # splunkd.log is scanned from the last "Splunkd starting" line only (the
 # current install). Ignored: UCC's 404 "Could not find object" lines from
 # ui_create.js --reset, and the rejections that ui_create.js (verify-on-save)
-# and step 2b (foreign-origin lookup, blanked API root) provoke on purpose
+# step 2b (foreign-origin lookup, blanked API root) and the sample of the
+# Restricted collection (step 3b, ui_sample.js) provoke on purpose
 # (splunkd logs every rejected admin request as ERROR).
 log "errors in ta_taxii2 / splunkd logs (container ${CONTAINER})"
+# ta_taxii2 logs: "log_level=ERROR" lines written since splunkd started.
+started=$(curl -ks -u "${AUTH}" "${MGMT}/services/server/info?output_mode=json" | python3 -c \
+    'import json,sys; print(json.load(sys.stdin)["entry"][0]["content"].get("startup_time") or 0)' 2>/dev/null)
 ta_err=$(docker exec -u splunk "${CONTAINER}" bash -c \
-    "grep -hE ' (ERROR|CRITICAL) ' /opt/splunk/var/log/splunk/ta_taxii2*.log 2>/dev/null | tail -n 20" || true)
+    "grep -hE 'log_level=(ERROR|CRITICAL) ' /opt/splunk/var/log/splunk/ta_taxii2*.log 2>/dev/null" \
+    | python3 -c '
+import calendar, sys, time
+since = float(sys.argv[1] or 0)
+for line in sys.stdin:
+    try:
+        when = calendar.timegm(time.strptime(line[:19], "%Y-%m-%d %H:%M:%S"))  # container logs in UTC
+    except ValueError:
+        continue
+    if when >= since:
+        sys.stdout.write(line[:400].rstrip() + "\n")
+' "${started:-0}" | tail -n 20 || true)
 sd_err=$(docker exec -u splunk "${CONTAINER}" bash -c \
     "awk '/ loader .* Splunkd starting/{buf=\"\"} {buf=buf \$0 \"\\n\"} END{printf \"%s\", buf}' /opt/splunk/var/log/splunk/splunkd.log 2>/dev/null \\
      | grep -hiE 'ERROR.*(taxii|TA-taxii2)' \\
      | grep -v 'Could not find object id=' \\
      | grep -v 'AdminManagerExternal .* Could not verify the TAXII feed' \\
      | grep -v 'AdminManagerExternal .* is not configured for https://localhost:9443' \\
-     | grep -v 'AdminManagerExternal .* The API root was cleared' | tail -n 20 | cut -c1-400" || true)
+     | grep -v 'AdminManagerExternal .* The API root was cleared' \\
+     | grep -v \"AdminManagerExternal .* Could not get a sample: Collection 'Restricted'\" | tail -n 20 | cut -c1-400" || true)
 ta_files=$(docker exec -u splunk "${CONTAINER}" bash -c "ls /opt/splunk/var/log/splunk/ | grep -i taxii" || true)
 log "ta log files: $(echo ${ta_files})"
 if [ -n "${ta_err}" ]; then printf '%s\n' "${ta_err}" | sed 's/^/    /'; bad "ERROR lines in ta_taxii2 logs"; else ok "no ERROR lines in ta_taxii2 logs"; fi

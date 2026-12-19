@@ -2,7 +2,10 @@
 /*
  * End-to-end UI walkthrough for TA-taxii2 (Playwright + Chromium).
  *
- *   node e2e/ui_create.js [--reset] [--headed]
+ *   node e2e/ui_create.js [--reset] [--headed] [--no-run-risky]
+ *
+ * "Get sample" is covered by e2e/ui_sample.js, which reuses the helpers
+ * exported here.
  *
  * 1. Logs in to Splunk Web, dismisses first-login modals / tours.
  * 2. Configuration > Credentials > Add: creates credential "taxii_basic"
@@ -12,7 +15,8 @@
  *    collection from the live dropdowns when the form has them (otherwise
  *    types "Indicators"), clicks a connection-verify button if there is one,
  *    interval 60, index main, saves.
- * 4. Opens the troubleshooting dashboard (form.feed=demo_feed) and overview,
+ * 4. Edits the feed (TAXII version change keeps the choices; update stored).
+ * 5. Opens the troubleshooting dashboard (form.feed=demo_feed) and overview,
  *    confirming Splunk's risky-command prompt on panels that use the add-on's
  *    is_risky commands (--no-run-risky to leave them held back).
  *
@@ -579,7 +583,7 @@ async function editFeed(page, request) {
   await request.post(url, Object.assign({ form: { interval: '60', taxii_version: 'auto' } }, opts));
 }
 
-(async () => {
+async function main() {
   fs.mkdirSync(SHOTS, { recursive: true });
   const caFile = caPemPath();
   if (!fs.existsSync(caFile)) {
@@ -617,4 +621,13 @@ async function editFeed(page, request) {
   } finally {
     await browser.close();
   }
-})();
+}
+
+module.exports = {
+  WEB, MGMT, USER, PASS, APP, CRED, FEED, FEED_URL, SHOTS, OUT, REPO, T_LONG, ARGS,
+  log, shot, dump, dismissNoise, login, openUccPage, formScope, group, expandGroup,
+  clearField, hasField, fillField, fieldKind, optionLocator, openSelect, chooseOption,
+  selectField, clickSave, waitSaved, runRiskyPanels, waitDashboardIdle,
+};
+
+if (require.main === module) main();
