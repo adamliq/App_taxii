@@ -35,7 +35,7 @@ log() { printf '[mock] %s\n' "$*"; }
 dexec() { docker exec -u splunk "${CONTAINER}" bash -c "$1"; }
 
 stop_mock() {
-    dexec "if [ -f ${REMOTE_DIR}/mock.pid ]; then kill \$(cat ${REMOTE_DIR}/mock.pid) 2>/dev/null || true; rm -f ${REMOTE_DIR}/mock.pid; fi; pkill -f '[h]ttps_mock.py --cert'  2>/dev/null || true"
+    dexec "if [ -f ${REMOTE_DIR}/mock.pid ]; then p=\$(cat ${REMOTE_DIR}/mock.pid); if grep -qa https_mock.py /proc/\$p/cmdline 2>/dev/null; then kill \$p 2>/dev/null || true; fi; rm -f ${REMOTE_DIR}/mock.pid; fi; pkill -f '[h]ttps_mock.py --cert'  2>/dev/null || true"
 }
 
 if [ "${1:-}" = "stop" ]; then

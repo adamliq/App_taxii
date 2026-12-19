@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3B1D5C"/>
+      <stop offset="1" stop-color="#160D24"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="72" height="72" rx="15" fill="url(#bg)"/>
+  <!-- feed link from the L's foot to the accent node -->
+  <path d="M47 51 L56 34" stroke="#FF5A8A" stroke-width="4" stroke-linecap="round"/>
+  <!-- the L -->
+  <path d="M22 17 V51 H47" fill="none" stroke="#FFFFFF" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="22" cy="17" r="7" fill="#FFFFFF"/>
+  <circle cx="47" cy="51" r="7" fill="#FFFFFF"/>
+  <circle cx="56" cy="31" r="7.5" fill="#FF5A8A"/>
+</svg>
