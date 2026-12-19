@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 #
-# Install (or upgrade) a built TA-taxii2 package into the Splunk container,
+# Install (or upgrade) a built licoryx_taxii package into the Splunk container,
 # restart Splunk and wait for the management port.
 #
-#   e2e/install_app.sh [path/to/TA-taxii2-x.y.z.tar.gz]
+#   e2e/install_app.sh [path/to/licoryx_taxii-x.y.z.tar.gz]
 #
 # Environment: CONTAINER (default splunk), SPLUNK_PASSWORD (default Chang3d!Pass),
 #              PACKAGE (alternative to the positional argument).
@@ -14,7 +14,7 @@ set -euo pipefail
 
 CONTAINER="${CONTAINER:-splunk}"
 SPLUNK_PASSWORD="${SPLUNK_PASSWORD:-Chang3d!Pass}"
-DEFAULT_PKG="/tmp/claude-0/s/259402664955/scratchpad/dist/TA-taxii2-1.0.0.tar.gz"
+DEFAULT_PKG="/tmp/claude-0/s/259402664955/scratchpad/dist/licoryx_taxii-1.0.0.tar.gz"
 PACKAGE="${1:-${PACKAGE:-${DEFAULT_PKG}}}"
 MGMT="${MGMT_URL:-https://localhost:8089}"
 
@@ -55,9 +55,9 @@ sleep 5
 wait_for_mgmt
 
 ver=$(curl -ks -u "admin:${SPLUNK_PASSWORD}" \
-    "${MGMT}/services/apps/local/TA-taxii2?output_mode=json" \
+    "${MGMT}/services/apps/local/licoryx_taxii?output_mode=json" \
     | python3 -c 'import json,sys; e=json.load(sys.stdin)["entry"][0]["content"]; print(e.get("version"), "disabled=%s" % e.get("disabled"))')
-log "installed TA-taxii2 ${ver}"
+log "installed licoryx_taxii ${ver}"
 
 # Wait for Splunk Web too (the UI test needs it).
 for _ in $(seq 1 60); do

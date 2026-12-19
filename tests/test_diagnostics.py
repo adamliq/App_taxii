@@ -336,7 +336,7 @@ def test_tls_pass_with_ca_bundle(tls_material):
     assert checks["tls"]["status"] == PASS, checks["tls"]
     detail = checks["tls"]["detail"]
     assert "TLS" in detail and "subject CN=127.0.0.1" in detail
-    assert "issuer=TA-taxii2 Test ca" in detail and "days)" in detail
+    assert "issuer=licoryx_taxii Test ca" in detail and "days)" in detail
     assert checks["objects"]["status"] == PASS
 
 

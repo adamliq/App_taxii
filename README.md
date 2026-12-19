@@ -1,6 +1,6 @@
 # Licoryx TAXII for Splunk Cloud
 
-App ID: `TA-taxii2`.
+App ID: `licoryx_taxii`.
 
 A Splunk Cloud–compatible add-on that **creates**, **reads** and **troubleshoots**
 TAXII 2.0 / 2.1 threat-intelligence feeds. It is modelled on the TAXII feed of the
@@ -41,7 +41,7 @@ Design details: [`docs/DESIGN.md`](docs/DESIGN.md).
 ## 1. Install on Splunk Cloud
 
 The add-on is a private app. Build the package (see [§9](#9-building-from-source))
-or use a released `TA-taxii2-<version>.tar.gz`, then:
+or use a released `licoryx_taxii-<version>.tar.gz`, then:
 
 **Victoria Experience (self-service)**
 
@@ -49,7 +49,7 @@ or use a released `TA-taxii2-<version>.tar.gz`, then:
    enter your splunk.com credentials. Splunk Cloud runs AppInspect automatically.
 2. Or with the Admin Config Service CLI:
    ```bash
-   acs apps install private --acs-legal-ack Y --app-package ./dist/TA-taxii2-1.0.0.tar.gz
+   acs apps install private --acs-legal-ack Y --app-package ./dist/licoryx_taxii-1.0.0.tar.gz
    ```
 
 **Classic Experience** — submit the package to Splunk Cloud vetting / support; the
@@ -82,7 +82,7 @@ flagged `is_risky`, so Splunk Web warns before running them from a link someone 
 built. `| taxii2feeds` (no secrets) is available to every role.
 
 On-premises Splunk Enterprise: install the same package with
-*Apps → Install app from file* or `splunk install app TA-taxii2-1.0.0.tar.gz`.
+*Apps → Install app from file* or `splunk install app licoryx_taxii-1.0.0.tar.gz`.
 
 ## 2. Create credentials
 
@@ -105,8 +105,8 @@ private CA (optional)* section. After saving, go to *Inputs → Add TAXII 2 Feed
 select the credential (§3).
 
 Encrypted fields are stored under the realm
-`__REST_CREDENTIAL__#TA-taxii2#configs/conf-ta_taxii2_account` and appear as
-`******` in the UI, the REST API and `ta_taxii2_account.conf`.
+`__REST_CREDENTIAL__#licoryx_taxii#configs/conf-licoryx_taxii_account` and appear as
+`******` in the UI, the REST API and `licoryx_taxii_account.conf`.
 
 ## 3. Create feeds
 
@@ -310,9 +310,9 @@ For a full step-by-step check (DNS, TLS, authentication, sample objects), run:
 
 ## 4. Proxy and logging
 
-*Configuration → Proxy* (`ta_taxii2_settings.conf`, stanza `proxy`): enable, host,
+*Configuration → Proxy* (`licoryx_taxii_settings.conf`, stanza `proxy`): enable, host,
 port, optional username / password (password encrypted under
-`__REST_CREDENTIAL__#TA-taxii2#configs/conf-ta_taxii2_settings`). Only HTTP proxies
+`__REST_CREDENTIAL__#licoryx_taxii#configs/conf-licoryx_taxii_settings`). Only HTTP proxies
 are supported; HTTPS TAXII traffic is tunnelled with `CONNECT`, so TLS is end-to-end
 to the TAXII server. A feed only uses the proxy when its **Use proxy** box is ticked.
 
@@ -329,20 +329,20 @@ command line in shared shells.
 
 ```bash
 SPLUNK=https://<stack>.splunkcloud.com:8089      # or https://localhost:8089
-APP=$SPLUNK/servicesNS/nobody/TA-taxii2
+APP=$SPLUNK/servicesNS/nobody/licoryx_taxii
 AUTH="Authorization: Bearer $SPLUNK_TOKEN"
 ```
 
 | Endpoint | Conf file | Purpose |
 |---|---|---|
-| `$APP/ta_taxii2_account` | `ta_taxii2_account.conf` | Credentials (list / create) |
-| `$APP/ta_taxii2_account/<name>` | | Read / update (POST) / delete (DELETE) one credential |
-| `$APP/ta_taxii2_taxii2_feed` | `inputs.conf` `[taxii2_feed://<name>]` | Feeds (list / create) |
-| `$APP/ta_taxii2_taxii2_feed/<name>` | | Read / update / delete / enable / disable one feed |
-| `$APP/ta_taxii2_settings/proxy` | `ta_taxii2_settings.conf` `[proxy]` | Proxy settings |
-| `$APP/ta_taxii2_settings/logging` | `ta_taxii2_settings.conf` `[logging]` | Log level |
-| `$APP/ta_taxii2_api_roots` (GET) | — | API roots of a server (used by the feed form) |
-| `$APP/ta_taxii2_collections` (GET) | — | Collections of an API root (used by the feed form) |
+| `$APP/licoryx_taxii_account` | `licoryx_taxii_account.conf` | Credentials (list / create) |
+| `$APP/licoryx_taxii_account/<name>` | | Read / update (POST) / delete (DELETE) one credential |
+| `$APP/licoryx_taxii_taxii2_feed` | `inputs.conf` `[taxii2_feed://<name>]` | Feeds (list / create) |
+| `$APP/licoryx_taxii_taxii2_feed/<name>` | | Read / update / delete / enable / disable one feed |
+| `$APP/licoryx_taxii_settings/proxy` | `licoryx_taxii_settings.conf` `[proxy]` | Proxy settings |
+| `$APP/licoryx_taxii_settings/logging` | `licoryx_taxii_settings.conf` `[logging]` | Log level |
+| `$APP/licoryx_taxii_api_roots` (GET) | — | API roots of a server (used by the feed form) |
+| `$APP/licoryx_taxii_collections` (GET) | — | Collections of an API root (used by the feed form) |
 
 Add `output_mode=json` to every call to get JSON. Encrypted fields are returned as
 `******`; to keep an existing secret on update, simply omit the field.
@@ -351,7 +351,7 @@ Add `output_mode=json` to every call to get JSON. Encrypted fields are returned 
 
 ```bash
 # Create a Basic-auth credential (the password goes straight into storage/passwords)
-curl -s -H "$AUTH" "$APP/ta_taxii2_account" \
+curl -s -H "$AUTH" "$APP/licoryx_taxii_account" \
   -d output_mode=json \
   --data-urlencode name=vendor_x \
   --data-urlencode server_url=https://taxii.vendor-x.example/taxii2/ \
@@ -360,13 +360,13 @@ curl -s -H "$AUTH" "$APP/ta_taxii2_account" \
   --data-urlencode password@/run/secrets/vendor_x_password
 
 # Bearer token credential
-curl -s -H "$AUTH" "$APP/ta_taxii2_account" -d output_mode=json \
+curl -s -H "$AUTH" "$APP/licoryx_taxii_account" -d output_mode=json \
   --data-urlencode name=vendor_y -d auth_type=bearer \
   --data-urlencode server_url=https://taxii.vendor-y.example/taxii2/ \
   --data-urlencode api_key@/run/secrets/vendor_y_token
 
 # API-key-header credential with mutual TLS and a private CA
-curl -s -H "$AUTH" "$APP/ta_taxii2_account" -d output_mode=json \
+curl -s -H "$AUTH" "$APP/licoryx_taxii_account" -d output_mode=json \
   --data-urlencode name=isac -d auth_type=api_key \
   --data-urlencode server_url=https://taxii.isac.example/taxii2/ \
   --data-urlencode api_key_header=X-API-Key \
@@ -376,15 +376,15 @@ curl -s -H "$AUTH" "$APP/ta_taxii2_account" -d output_mode=json \
   --data-urlencode ca_bundle_pem@isac-ca.pem
 
 # List / read (secrets are masked)
-curl -s -H "$AUTH" "$APP/ta_taxii2_account?output_mode=json"
-curl -s -H "$AUTH" "$APP/ta_taxii2_account/vendor_x?output_mode=json"
+curl -s -H "$AUTH" "$APP/licoryx_taxii_account?output_mode=json"
+curl -s -H "$AUTH" "$APP/licoryx_taxii_account/vendor_x?output_mode=json"
 
 # Rotate the password
-curl -s -H "$AUTH" "$APP/ta_taxii2_account/vendor_x" -d output_mode=json \
+curl -s -H "$AUTH" "$APP/licoryx_taxii_account/vendor_x" -d output_mode=json \
   --data-urlencode password@/run/secrets/vendor_x_password_new
 
 # Delete
-curl -s -H "$AUTH" -X DELETE "$APP/ta_taxii2_account/vendor_x?output_mode=json"
+curl -s -H "$AUTH" -X DELETE "$APP/licoryx_taxii_account/vendor_x?output_mode=json"
 ```
 
 (`--data-urlencode field@file` reads the value from a file so it never appears in
@@ -394,7 +394,7 @@ shell history or the process list.)
 
 ```bash
 # Create a feed
-curl -s -H "$AUTH" "$APP/ta_taxii2_taxii2_feed" -d output_mode=json \
+curl -s -H "$AUTH" "$APP/licoryx_taxii_taxii2_feed" -d output_mode=json \
   --data-urlencode name=vendor_x_indicators \
   --data-urlencode url=https://taxii.vendor-x.example/taxii2/ \
   --data-urlencode "collection=Indicators" \
@@ -405,23 +405,23 @@ curl -s -H "$AUTH" "$APP/ta_taxii2_taxii2_feed" -d output_mode=json \
   -d use_proxy=0
 
 # List / read
-curl -s -H "$AUTH" "$APP/ta_taxii2_taxii2_feed?output_mode=json&count=0"
-curl -s -H "$AUTH" "$APP/ta_taxii2_taxii2_feed/vendor_x_indicators?output_mode=json"
+curl -s -H "$AUTH" "$APP/licoryx_taxii_taxii2_feed?output_mode=json&count=0"
+curl -s -H "$AUTH" "$APP/licoryx_taxii_taxii2_feed/vendor_x_indicators?output_mode=json"
 
 # Creating or editing a feed first resolves its API root + collection on the TAXII
 # server and answers HTTP 400 with the error and hint when that fails. Add
 # -d skip_verification=1 to save without the check (the flag is not stored).
 
 # Update (only the fields you send are changed)
-curl -s -H "$AUTH" "$APP/ta_taxii2_taxii2_feed/vendor_x_indicators" \
+curl -s -H "$AUTH" "$APP/licoryx_taxii_taxii2_feed/vendor_x_indicators" \
   -d output_mode=json -d interval=1800 -d weight=80
 
 # Disable / enable
-curl -s -H "$AUTH" "$APP/ta_taxii2_taxii2_feed/vendor_x_indicators" -d output_mode=json -d disabled=1
-curl -s -H "$AUTH" "$APP/ta_taxii2_taxii2_feed/vendor_x_indicators" -d output_mode=json -d disabled=0
+curl -s -H "$AUTH" "$APP/licoryx_taxii_taxii2_feed/vendor_x_indicators" -d output_mode=json -d disabled=1
+curl -s -H "$AUTH" "$APP/licoryx_taxii_taxii2_feed/vendor_x_indicators" -d output_mode=json -d disabled=0
 
 # Delete (the KV store checkpoint is kept; clear it with | taxii2reset)
-curl -s -H "$AUTH" -X DELETE "$APP/ta_taxii2_taxii2_feed/vendor_x_indicators?output_mode=json"
+curl -s -H "$AUTH" -X DELETE "$APP/licoryx_taxii_taxii2_feed/vendor_x_indicators?output_mode=json"
 ```
 
 ### Getting a sample (the form's "Get sample")
@@ -437,9 +437,9 @@ credential is only sent to its own server. Optional: `limit` (default 10, max
 splunkd returns every entry.
 
 ```bash
-curl -s -G -H "$AUTH" "$APP/ta_taxii2_sample" -d output_mode=json -d count=0 \
+curl -s -G -H "$AUTH" "$APP/licoryx_taxii_sample" -d output_mode=json -d count=0 \
   -d feed=vendor_x_indicators -d limit=3
-curl -s -G -H "$AUTH" "$APP/ta_taxii2_sample" -d output_mode=json -d count=0 \
+curl -s -G -H "$AUTH" "$APP/licoryx_taxii_sample" -d output_mode=json -d count=0 \
   --data-urlencode url=https://taxii.vendor-x.example/taxii2/ -d account=vendor_x \
   -d collection=Indicators -d types=indicator -d added_after=7
 # entry "000000" content: kind=summary, count, limit, more (1/0), taxii_version,
@@ -467,12 +467,12 @@ internally and never return it. Query parameters: `url` (required), `account`,
 collections, `api_root` (blank = server default).
 
 ```bash
-curl -s -G -H "$AUTH" "$APP/ta_taxii2_api_roots" -d output_mode=json \
+curl -s -G -H "$AUTH" "$APP/licoryx_taxii_api_roots" -d output_mode=json \
   --data-urlencode url=https://taxii.vendor-x.example/taxii2/ -d account=vendor_x
 # entry[].content: label ("Title — URL (default)"), value (API root URL), url,
 #                  title, is_default (1/0), kind (api_root | url_is_api_root)
 
-curl -s -G -H "$AUTH" "$APP/ta_taxii2_collections" -d output_mode=json \
+curl -s -G -H "$AUTH" "$APP/licoryx_taxii_collections" -d output_mode=json \
   --data-urlencode url=https://taxii.vendor-x.example/taxii2/ -d account=vendor_x \
   --data-urlencode api_root=https://taxii.vendor-x.example/api1/
 # entry[].content: label ("Title (id)" [+ " — no read access"]), value (id), id,
@@ -485,14 +485,14 @@ TAXII error and hint.
 ### Proxy and logging
 
 ```bash
-curl -s -H "$AUTH" "$APP/ta_taxii2_settings/proxy" -d output_mode=json \
+curl -s -H "$AUTH" "$APP/licoryx_taxii_settings/proxy" -d output_mode=json \
   -d proxy_enabled=1 -d proxy_type=http \
   --data-urlencode proxy_url=proxy.example.com -d proxy_port=3128 \
   --data-urlencode proxy_username=svc_proxy \
   --data-urlencode proxy_password@/run/secrets/proxy_password
 
-curl -s -H "$AUTH" "$APP/ta_taxii2_settings/proxy?output_mode=json"
-curl -s -H "$AUTH" "$APP/ta_taxii2_settings/logging" -d output_mode=json -d loglevel=DEBUG
+curl -s -H "$AUTH" "$APP/licoryx_taxii_settings/proxy?output_mode=json"
+curl -s -H "$AUTH" "$APP/licoryx_taxii_settings/logging" -d output_mode=json -d loglevel=DEBUG
 ```
 
 ### Running diagnostics over REST
@@ -500,7 +500,7 @@ curl -s -H "$AUTH" "$APP/ta_taxii2_settings/logging" -d output_mode=json -d logl
 The search commands work through the search API too:
 
 ```bash
-curl -s -H "$AUTH" "$SPLUNK/servicesNS/-/TA-taxii2/search/v2/jobs/export" \
+curl -s -H "$AUTH" "$SPLUNK/servicesNS/-/licoryx_taxii/search/v2/jobs/export" \
   -d output_mode=json --data-urlencode 'search=| taxii2test feed=vendor_x_indicators'
 ```
 
@@ -525,7 +525,7 @@ large reports or malware objects) with
 
 The **TAXII 2 Overview** dashboard shows objects by feed and type, top observables
 and the latest indicators. The (disabled by default) saved search
-*TAXII2 - Build Intel Lookup* maintains the `ta_taxii2_intel_lookup` KV store lookup
+*TAXII2 - Build Intel Lookup* maintains the `licoryx_taxii_intel_lookup` KV store lookup
 of current, non-revoked observables for correlation searches: one row per
 (feed, observable type, value), using the latest version of each indicator per feed
 (indicators without the optional `revoked` property count as not revoked). `ip`,
@@ -558,12 +558,12 @@ avoid even that, disable the input before resetting.
 Logs:
 
 ```spl
-index=_internal source=*ta_taxii2_taxii2_feed.log
-index=_internal source=*ta_taxii2_taxii2_feed.log status=error
+index=_internal source=*licoryx_taxii_taxii2_feed.log
+index=_internal source=*licoryx_taxii_taxii2_feed.log status=error
 | table _time feed http_status error hint
 
-index=_internal source=*ta_taxii2_commands.log
-index=_internal source=*ta_taxii2_rest.log            (form lookups, Get sample, save-time checks)
+index=_internal source=*licoryx_taxii_commands.log
+index=_internal source=*licoryx_taxii_rest.log            (form lookups, Get sample, save-time checks)
 index=_internal sourcetype=splunkd component=ExecProcessor taxii2
 ```
 
@@ -588,8 +588,8 @@ Common problems:
 | *Get sample*: *Could not get a sample: … (HTTP 401/403)* or *can_read is false* | Same causes as the `authentication` / `collection` rows above; the message carries the hint. |
 | *Get sample*: *requires the 'list_storage_passwords' capability* / HTTP 403 | Only admin / sc_admin can sample (the request decrypts the credential). Ask an administrator. |
 | *Get sample* returns 0 objects | The collection is empty for this filter: clear *STIX object types* / *Added after*, or check with `\| taxii2fetch`. `more on server: yes` means there is more than the sample. |
-| Sample dashboard panels show *Action required* | `taxii2fetch` is flagged risky: click the warning, then **Run Query Anyway**. Logs: `index=_internal source=*ta_taxii2_rest.log action=sample`. |
-| API root / Collection list stays empty | URL incomplete, server unreachable from Splunk (see the error message), or you lack `list_storage_passwords`. Type the value, or check `index=_internal source=*ta_taxii2_rest.log`. |
+| Sample dashboard panels show *Action required* | `taxii2fetch` is flagged risky: click the warning, then **Run Query Anyway**. Logs: `index=_internal source=*licoryx_taxii_rest.log action=sample`. |
+| API root / Collection list stays empty | URL incomplete, server unreachable from Splunk (see the error message), or you lack `list_storage_passwords`. Type the value, or check `index=_internal source=*licoryx_taxii_rest.log`. |
 | Feed `stale` | Input disabled, or errors on every run — check `last_error` / `last_hint` in `\| taxii2feeds`. |
 | No new data but `status=success objects=0` | Nothing new since the checkpoint; use `\| taxii2fetch feed=… added_after=…` to compare, or `\| taxii2reset` to re-ingest. |
 | WARN `action=high_water_mark … no X-TAXII-Date-Added-Last header` | The server reports no date added (neither header nor `date_added` in objects). The add-on then moves the high-water mark to the request time of the last complete poll (server `Date` header, else local time − 5 min), never to the STIX `modified` time; a small overlap (duplicates) is possible. |
@@ -603,7 +603,7 @@ with `type = taxii`) whose collection and credentials are passed as **POST
 arguments**, with the password held in the credential manager and referenced as
 `$user:<name>$`. The mapping to this add-on:
 
-| ES TIF TAXII setting | Example in TIF | TA-taxii2 field |
+| ES TIF TAXII setting | Example in TIF | Licoryx TAXII field |
 |---|---|---|
 | `url` | `https://taxii.example.com/taxii2/` | Feed → **TAXII URL** (discovery or API root URL) |
 | POST arg `collection` | `collection="Indicators"` | Feed → **Collection** (id or title) |
@@ -632,7 +632,7 @@ What is different:
 * API key header and Bearer token authentication in addition to Basic.
 * Events are raw STIX JSON in a normal index (not the ES threat collections);
   feed them into ES threat intel or your own correlation searches via the
-  `ta_taxii2_intel_lookup` lookup.
+  `licoryx_taxii_intel_lookup` lookup.
 * Built-in diagnostics (`| taxii2test`) instead of reading `threatlist.log`.
 
 ## 9. Building from source
@@ -645,9 +645,9 @@ VENV=/path/to/venv scripts/build.sh    # reuse an existing virtualenv
 SKIP_APPINSPECT=1 scripts/build.sh     # skip AppInspect
 ```
 
-The script runs `ucc-gen build --source TA-taxii2/package --config
-TA-taxii2/globalConfig.json --ta-version 1.0.0 -o output`, `ucc-gen package --path
-output/TA-taxii2 -o dist` and `splunk-appinspect inspect dist/TA-taxii2-*.tar.gz
+The script runs `ucc-gen build --source licoryx_taxii/package --config
+licoryx_taxii/globalConfig.json --ta-version 1.0.0 -o output`, `ucc-gen package --path
+output/licoryx_taxii -o dist` and `splunk-appinspect inspect dist/licoryx_taxii-*.tar.gz
 --mode precert --included-tags cloud`, failing on any AppInspect failure. The
 package is written to `dist/`.
 
@@ -660,8 +660,8 @@ python -m pytest -q tests
 Repository layout:
 
 ```
-TA-taxii2/globalConfig.json   UCC definition of the Configuration and Inputs pages
-TA-taxii2/package/            add-on source (bin/, default/, lib/requirements.txt, static/)
+licoryx_taxii/globalConfig.json   UCC definition of the Configuration and Inputs pages
+licoryx_taxii/package/            add-on source (bin/, default/, lib/requirements.txt, static/)
 tests/                        pytest suite with a mock TAXII 2.0/2.1 server
 scripts/build.sh              build + package + AppInspect
 docs/DESIGN.md                design specification
@@ -696,7 +696,7 @@ docs/DESIGN.md                design specification
 * The diagnostic commands require `list_storage_passwords`, are limited to
   `admin` / `sc_admin` and are flagged `is_risky`; the troubleshooting dashboard
   escapes the `feed` token (`$feed|s$`).
-* The feed form's lookup endpoints (`ta_taxii2_api_roots`, `ta_taxii2_collections`)
+* The feed form's lookup endpoints (`licoryx_taxii_api_roots`, `licoryx_taxii_collections`)
   require `list_storage_passwords` (restmap.conf and an in-code check that fails
   closed), are read-only, use a 10 s timeout without retries and return only URLs,
   titles, ids and flags. They are GET requests, which Splunk Web does not protect
@@ -711,4 +711,4 @@ docs/DESIGN.md                design specification
 
 ## License
 
-Apache License 2.0 — see [`TA-taxii2/package/LICENSES/LICENSE.txt`](TA-taxii2/package/LICENSES/LICENSE.txt).
+Apache License 2.0 — see [`licoryx_taxii/package/LICENSES/LICENSE.txt`](licoryx_taxii/package/LICENSES/LICENSE.txt).

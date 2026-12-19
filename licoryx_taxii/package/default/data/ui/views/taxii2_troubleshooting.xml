@@ -1,0 +1,231 @@
+<form version="1.1">
+  <label>TAXII 2 Troubleshooting</label>
+  <description>Feed health, step-by-step connection test, collection browser, sample objects and logs for Licoryx TAXII. The connection test, collection and sample panels contact the TAXII server and read the feed credential: they require the list_storage_passwords capability.</description>
+  <fieldset submitButton="false" autoRun="true">
+    <input type="dropdown" token="feed" searchWhenChanged="true">
+      <label>Feed</label>
+      <fieldForLabel>name</fieldForLabel>
+      <fieldForValue>name</fieldForValue>
+      <search>
+        <query>| taxii2feeds | fields name | sort name</query>
+        <earliest>-1m</earliest>
+        <latest>now</latest>
+      </search>
+      <selectFirstChoice>true</selectFirstChoice>
+    </input>
+    <input type="time" token="time" searchWhenChanged="true">
+      <label>Time range (logs and ingestion)</label>
+      <default>
+        <earliest>-24h@h</earliest>
+        <latest>now</latest>
+      </default>
+    </input>
+  </fieldset>
+
+  <!-- ===================================================== Feed health -->
+  <row>
+    <panel>
+      <title>Feed health (all feeds)</title>
+      <table>
+        <search>
+          <query>| taxii2feeds
+| foreach last_run last_success
+    [ eval &lt;&lt;FIELD&gt;&gt;=if(isnotnull(tonumber('&lt;&lt;FIELD&gt;&gt;')) AND tonumber('&lt;&lt;FIELD&gt;&gt;')&gt;0, strftime(tonumber('&lt;&lt;FIELD&gt;&gt;'), "%Y-%m-%d %H:%M:%S %Z"), "never") ]
+| table name url collection account disabled health last_status last_run last_success objects_last_run objects_total added_after last_error last_hint
+| sort name</query>
+          <earliest>-1m</earliest>
+          <latest>now</latest>
+          <refresh>5m</refresh>
+          <refreshType>delay</refreshType>
+        </search>
+        <option name="count">20</option>
+        <option name="drilldown">row</option>
+        <option name="wrap">true</option>
+        <format type="color" field="health">
+          <colorPalette type="map">{"ok":#53A051,"stale":#F8BE34,"error":#DC4E41,"never_run":#708794}</colorPalette>
+        </format>
+        <format type="color" field="last_status">
+          <colorPalette type="map">{"success":#53A051,"partial":#F8BE34,"error":#DC4E41}</colorPalette>
+        </format>
+        <drilldown>
+          <set token="form.feed">$row.name$</set>
+        </drilldown>
+      </table>
+    </panel>
+  </row>
+
+  <!-- ============================================== Connection test -->
+  <row>
+    <panel>
+      <title>Connection test: $feed$</title>
+      <description>Runs | taxii2test for the selected feed: configuration, DNS, TLS, discovery, API root, authentication, collections, collection, objects and checkpoint. Read the remediation column for any WARN or FAIL row.</description>
+      <table>
+        <search>
+          <query>| taxii2test feed=$feed|s$
+| table step check status duration_ms detail remediation</query>
+          <earliest>-1m</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="count">20</option>
+        <option name="drilldown">none</option>
+        <option name="wrap">true</option>
+        <format type="color" field="status">
+          <colorPalette type="map">{"PASS":#53A051,"WARN":#F8BE34,"FAIL":#DC4E41,"SKIP":#708794}</colorPalette>
+        </format>
+      </table>
+    </panel>
+  </row>
+
+  <!-- ========================================= API roots + collections -->
+  <row>
+    <panel>
+      <title>API roots: $feed$</title>
+      <table>
+        <search>
+          <query>| taxii2discover feed=$feed|s$
+| table url title description versions max_content_length is_default</query>
+          <earliest>-1m</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="count">10</option>
+        <option name="drilldown">none</option>
+        <option name="wrap">true</option>
+      </table>
+    </panel>
+    <panel>
+      <title>Collections: $feed$</title>
+      <table>
+        <search>
+          <query>| taxii2collections feed=$feed|s$
+| table id title description can_read can_write media_types</query>
+          <earliest>-1m</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="count">10</option>
+        <option name="drilldown">none</option>
+        <option name="wrap">true</option>
+        <format type="color" field="can_read">
+          <colorPalette type="map">{"true":#53A051,"True":#53A051,"1":#53A051,"false":#DC4E41,"False":#DC4E41,"0":#DC4E41}</colorPalette>
+        </format>
+      </table>
+    </panel>
+  </row>
+
+  <!-- ================================================ Sample objects -->
+  <row>
+    <panel>
+      <title>Sample objects (live from the server, nothing is indexed): $feed$</title>
+      <table>
+        <search>
+          <query>| taxii2fetch feed=$feed|s$ limit=5
+| table type id name created modified pattern _raw</query>
+          <earliest>-1m</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="count">5</option>
+        <option name="drilldown">none</option>
+        <option name="wrap">true</option>
+      </table>
+    </panel>
+  </row>
+
+  <!-- ===================================================== Poll log -->
+  <row>
+    <panel>
+      <title>Poll results: $feed$</title>
+      <table>
+        <search>
+          <query>index=_internal source=*licoryx_taxii_taxii2_feed.log* feed=$feed|s$ action=poll
+| table _time status objects pages duration_ms added_after taxii_version collection http_status error hint
+| sort 0 - _time</query>
+          <earliest>$time.earliest$</earliest>
+          <latest>$time.latest$</latest>
+        </search>
+        <option name="count">10</option>
+        <option name="drilldown">none</option>
+        <option name="wrap">true</option>
+        <format type="color" field="status">
+          <colorPalette type="map">{"success":#53A051,"partial":#F8BE34,"error":#DC4E41}</colorPalette>
+        </format>
+      </table>
+    </panel>
+  </row>
+
+  <!-- ======================================================= Errors -->
+  <row>
+    <panel>
+      <title>Licoryx TAXII errors (all feeds and commands)</title>
+      <table>
+        <search>
+          <query>index=_internal source=*licoryx_taxii* (log_level=ERROR OR status=error)
+| eval log_file=replace(source, "^.*/", "")
+| table _time log_file feed action http_status error hint _raw
+| sort 0 - _time</query>
+          <earliest>$time.earliest$</earliest>
+          <latest>$time.latest$</latest>
+        </search>
+        <option name="count">10</option>
+        <option name="drilldown">none</option>
+        <option name="wrap">true</option>
+      </table>
+    </panel>
+  </row>
+  <row>
+    <panel>
+      <title>Modular input process messages (ExecProcessor stderr)</title>
+      <description>Crashes, import errors and anything the taxii2_feed script wrote to stderr.</description>
+      <table>
+        <search>
+          <query>index=_internal sourcetype=splunkd component=ExecProcessor "taxii2_feed"
+| rex "message from \"(?&lt;script&gt;[^\"]+)\"\s+(?&lt;stderr&gt;.*)$"
+| eval message=coalesce(stderr, _raw)
+| table _time host log_level script message
+| sort 0 - _time</query>
+          <earliest>$time.earliest$</earliest>
+          <latest>$time.latest$</latest>
+        </search>
+        <option name="count">10</option>
+        <option name="drilldown">none</option>
+        <option name="wrap">true</option>
+        <format type="color" field="log_level">
+          <colorPalette type="map">{"ERROR":#DC4E41,"WARN":#F8BE34,"INFO":#708794}</colorPalette>
+        </format>
+      </table>
+    </panel>
+  </row>
+
+  <!-- ==================================================== Ingestion -->
+  <row>
+    <panel>
+      <title>Objects ingested per poll, by feed</title>
+      <description>From the poll summary log lines (actual ingestion volume).</description>
+      <chart>
+        <search>
+          <query>index=_internal source=*licoryx_taxii_taxii2_feed.log* action=poll
+| timechart sum(objects) AS objects BY feed</query>
+          <earliest>$time.earliest$</earliest>
+          <latest>$time.latest$</latest>
+        </search>
+        <option name="charting.chart">column</option>
+        <option name="charting.chart.stackMode">stacked</option>
+        <option name="charting.legend.placement">bottom</option>
+        <option name="charting.axisTitleX.visibility">collapsed</option>
+      </chart>
+    </panel>
+    <panel>
+      <title>Indexed STIX events by source</title>
+      <description>Event time is the STIX "modified" time, so this shows when objects changed upstream within the selected range. Uses the `taxii2_events` macro.</description>
+      <chart>
+        <search>
+          <query>`taxii2_events`
+| timechart count BY source</query>
+          <earliest>$time.earliest$</earliest>
+          <latest>$time.latest$</latest>
+        </search>
+        <option name="charting.chart">line</option>
+        <option name="charting.legend.placement">bottom</option>
+        <option name="charting.axisTitleX.visibility">collapsed</option>
+      </chart>
+    </panel>
+  </row>
+</form>

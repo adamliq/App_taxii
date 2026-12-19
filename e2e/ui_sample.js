@@ -23,7 +23,7 @@
  *
  * Browser console errors and uncaught page errors are collected; any that
  * come from the add-on (sample_preview, sample_link_cell, feed_form_hook,
- * TA-taxii2) fail the run, other Splunk Web noise is only listed.
+ * licoryx_taxii) fail the run, other Splunk Web noise is only listed.
  *
  * Environment: as e2e/ui_create.js (SPLUNK_WEB, SPLUNK_MGMT, SPLUNK_USER,
  * SPLUNK_PASSWORD, FEED_URL, FEED_NAME, CRED_NAME).
@@ -139,7 +139,7 @@ async function createFormSample(page) {
 
   await scope.getByRole('button', { name: /^Cancel$/i }).first().click();
   await page.waitForTimeout(1000);
-  const list = await page.request.get(`${MGMT}/servicesNS/nobody/${APP}/ta_taxii2_taxii2_feed?output_mode=json&count=0`, restOpts());
+  const list = await page.request.get(`${MGMT}/servicesNS/nobody/${APP}/licoryx_taxii_taxii2_feed?output_mode=json&count=0`, restOpts());
   const names = ((await list.json()).entry || []).map((e) => e.name);
   if (names.includes('sample_probe')) throw new Error('cancelled form created feed sample_probe');
   log('  form cancelled; feeds: ' + names.join(', '));
@@ -162,7 +162,7 @@ async function editFormSample(page) {
   await expandFirstJson(page, scope);
   await clickSave(page, scope);
   await waitSaved(page, scope, 'feed_edit_sample');
-  const r = await page.request.get(`${MGMT}/servicesNS/nobody/${APP}/ta_taxii2_taxii2_feed/${encodeURIComponent(FEED)}?output_mode=json`, restOpts());
+  const r = await page.request.get(`${MGMT}/servicesNS/nobody/${APP}/licoryx_taxii_taxii2_feed/${encodeURIComponent(FEED)}?output_mode=json`, restOpts());
   const content = (await r.json()).entry[0].content;
   const leaked = Object.keys(content).filter((k) => /sample/i.test(k));
   if (leaked.length) throw new Error('sample field stored in inputs.conf: ' + leaked.join(','));
@@ -227,12 +227,12 @@ async function main() {
     // Expected failed requests: the 400 of step (d) (Restricted collection)
     // and splunkd refusing the dashboard's risky search (403) until "Run
     // Query Anyway" is confirmed.  Anything else from the add-on fails.
-    const expected = (e) => /^Failed to load resource: .* 400 .*\/ta_taxii2_sample\?/.test(e) ||
-      /^Failed to load resource: .* 403 .*\/TA-taxii2\/search\/v2\/jobs$/.test(e);
-    const ours = consoleErrors.filter((e) => /sample_preview|sample_link_cell|feed_form_hook|TA-taxii2|taxii/i.test(e) && !expected(e));
+    const expected = (e) => /^Failed to load resource: .* 400 .*\/licoryx_taxii_sample\?/.test(e) ||
+      /^Failed to load resource: .* 403 .*\/licoryx_taxii\/search\/v2\/jobs$/.test(e);
+    const ours = consoleErrors.filter((e) => /sample_preview|sample_link_cell|feed_form_hook|licoryx_taxii|taxii/i.test(e) && !expected(e));
     consoleErrors.forEach((e) => log('  console: ' + e.slice(0, 300)));
     if (ours.length) throw new Error(ours.length + ' browser console error(s) from the add-on');
-    const sample400 = consoleErrors.filter((e) => / 400 .*ta_taxii2_sample/.test(e)).length;
+    const sample400 = consoleErrors.filter((e) => / 400 .*licoryx_taxii_sample/.test(e)).length;
     if (sample400 !== 1) throw new Error('expected exactly one HTTP 400 sample request (step d), got ' + sample400);
     log('browser console: ' + consoleErrors.length + ' error(s), none from the add-on');
     log('done');

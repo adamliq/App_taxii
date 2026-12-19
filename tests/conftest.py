@@ -1,6 +1,6 @@
-"""Shared pytest fixtures for TA-taxii2 unit tests (no Splunk needed).
+"""Shared pytest fixtures for licoryx_taxii unit tests (no Splunk needed).
 
-* Puts ``TA-taxii2/package/bin`` (for ``taxii2_common``) and ``tests/`` (for
+* Puts ``licoryx_taxii/package/bin`` (for ``taxii2_common``) and ``tests/`` (for
   ``mock_taxii_server``) on ``sys.path``.
 * ``mock_server_21`` / ``mock_server_20``: running :class:`MockTaxiiServer`
   instances (TAXII 2.1 / 2.0, anonymous, 25 objects, page cap 10).
@@ -20,7 +20,7 @@ import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
-BIN = os.path.join(REPO, "TA-taxii2", "package", "bin")
+BIN = os.path.join(REPO, "licoryx_taxii", "package", "bin")
 
 for _path in (BIN, HERE):
     if _path not in sys.path:
@@ -119,7 +119,7 @@ def tls_material(tmp_path_factory):
     try:
         for ca in ("ca", "other_ca"):
             _openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30",
-                     "-subj", "/CN=TA-taxii2 Test {0}".format(ca),
+                     "-subj", "/CN=licoryx_taxii Test {0}".format(ca),
                      "-keyout", os.path.join(d, ca + ".key"),
                      "-out", os.path.join(d, ca + ".crt"),
                      "-addext", "basicConstraints=critical,CA:TRUE",

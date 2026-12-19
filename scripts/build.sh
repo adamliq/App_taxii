@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build, package and AppInspect-check TA-taxii2.
+# Build, package and AppInspect-check licoryx_taxii.
 #
 # Usage (from anywhere; paths are resolved relative to the repo root):
 #   scripts/build.sh                 # build + package + AppInspect (cloud tags)
@@ -20,7 +20,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO_ROOT}"
 
-TA_NAME="TA-taxii2"
+TA_NAME="licoryx_taxii"
 TA_VERSION="${TA_VERSION:-1.0.0}"
 SOURCE_DIR="${REPO_ROOT}/${TA_NAME}/package"
 CONFIG="${REPO_ROOT}/${TA_NAME}/globalConfig.json"

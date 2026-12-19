@@ -65,7 +65,7 @@ def make_command(module_name, **options):
     cls = load(module_name)
     cmd = cls()
     cmd._metadata = types.SimpleNamespace(
-        searchinfo=types.SimpleNamespace(session_key="session-key", app="TA-taxii2"))
+        searchinfo=types.SimpleNamespace(session_key="session-key", app="licoryx_taxii"))
     cmd._service = types.SimpleNamespace(token="session-key")
     cmd._taxii_logger = logging.getLogger("test_commands")
     cmd.warnings = Recorder()
@@ -582,7 +582,7 @@ def test_logger_falls_back_without_splunk(monkeypatch):
     cmd._taxii_logger = None
     monkeypatch.setitem(sys.modules, "solnlib", None)  # import fails -> stdlib logger
     logger = cmd.taxii_logger
-    assert logger.name == "ta_taxii2_commands"
+    assert logger.name == "licoryx_taxii_commands"
     assert logger.level == logging.WARNING
 
 
@@ -708,10 +708,10 @@ def test_feed_checkpoint_connects_to_the_add_on_app(monkeypatch):
         return types.SimpleNamespace(kvstore={})
 
     default_app = inspect.signature(checkpoint.connect_service).parameters["app"].default
-    assert default_app == APP_NAME == "TA-taxii2"
+    assert default_app == APP_NAME == "licoryx_taxii"
     monkeypatch.setattr(checkpoint, "connect_service", fake_connect)
     checkpoint.FeedCheckpoint(session_key="k", server_uri="https://h:8089").service
-    assert seen == {"session_key": "k", "server_uri": "https://h:8089", "app": "TA-taxii2"}
+    assert seen == {"session_key": "k", "server_uri": "https://h:8089", "app": "licoryx_taxii"}
 
 
 def test_taxii2feeds_redacts_urls(env21):

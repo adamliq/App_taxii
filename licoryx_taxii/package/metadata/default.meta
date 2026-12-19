@@ -1,0 +1,33 @@
+# metadata/default.meta -- licoryx_taxii
+# This file replaces the one ucc-gen would generate, so it repeats the
+# generated application-level stanza.
+
+# Application-level permissions
+[]
+owner = admin
+access = read : [ * ], write : [ admin, sc_admin ]
+export = system
+
+# The diagnostic commands make the search head contact arbitrary TAXII
+# servers (and decrypt stored credentials); taxii2reset changes the feed
+# checkpoints. Only administrators may run them. taxii2feeds (read-only
+# listing, no secrets) stays available to every role.
+[commands/taxii2test]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+export = system
+
+[commands/taxii2discover]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+export = system
+
+[commands/taxii2collections]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+export = system
+
+[commands/taxii2fetch]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+export = system
+
+[commands/taxii2reset]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+export = system

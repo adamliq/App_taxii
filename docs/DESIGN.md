@@ -1,4 +1,4 @@
-# Licoryx TAXII (TA-taxii2) for Splunk Cloud
+# Licoryx TAXII (licoryx_taxii) for Splunk Cloud
 
 Design spec. All implementation must follow the interfaces here exactly so the
 pieces fit together.
@@ -33,7 +33,7 @@ itself uses **only the Python standard library** (`urllib`, `ssl`, `json`).
 Repository layout (UCC source tree):
 
 ```
-TA-taxii2/
+licoryx_taxii/
   globalConfig.json
   package/
     app.manifest
@@ -45,11 +45,11 @@ TA-taxii2/
       taxii2_feed_helper.py       UCC inputHelperModule (validate_input, stream_events)
       taxii2_rh_feed.py           UCC restHandlerModule of taxii2_feed: verify-on-save
       taxii2_rh_lookup.py         shared admin_external base of the two lookup endpoints
-      taxii2_rh_api_roots.py      REST ta_taxii2_api_roots   (feed form API root dropdown)
-      taxii2_rh_collections.py    REST ta_taxii2_collections (feed form collection dropdown)
+      taxii2_rh_api_roots.py      REST licoryx_taxii_api_roots   (feed form API root dropdown)
+      taxii2_rh_collections.py    REST licoryx_taxii_collections (feed form collection dropdown)
       taxii2_common/lookup.py     Splunk-free logic of the guided create UI (unit tested)
       taxii2_common/sample.py     Splunk-free logic of "Get sample" (unit tested)
-      taxii2_rh_sample.py         REST handler ta_taxii2_sample
+      taxii2_rh_sample.py         REST handler licoryx_taxii_sample
       taxii2_common/__init__.py   constants (below)
       taxii2_common/client.py     TAXII 2.0/2.1 HTTP client
       taxii2_common/stix.py       STIX object handling + pattern → observables
@@ -93,27 +93,27 @@ walrus required). Use `typing.Optional`, etc.
 ## Naming constants (`taxii2_common/__init__.py`)
 
 ```python
-APP_NAME = "TA-taxii2"
-REST_ROOT = "ta_taxii2"
-ACCOUNT_CONF = "ta_taxii2_account"          # UCC account tab conf
-SETTINGS_CONF = "ta_taxii2_settings"        # UCC proxy + logging tabs (stanzas "proxy", "logging")
+APP_NAME = "licoryx_taxii"
+REST_ROOT = "licoryx_taxii"
+ACCOUNT_CONF = "licoryx_taxii_account"          # UCC account tab conf
+SETTINGS_CONF = "licoryx_taxii_settings"        # UCC proxy + logging tabs (stanzas "proxy", "logging")
 INPUT_TYPE = "taxii2_feed"                  # inputs.conf scheme: taxii2_feed://<name>
-CHECKPOINT_COLLECTION = "ta_taxii2_checkpoints"   # KV store, declared in collections.conf
+CHECKPOINT_COLLECTION = "licoryx_taxii_checkpoints"   # KV store, declared in collections.conf
 SOURCETYPE = "taxii2:stix"
-USER_AGENT = "TA-taxii2/1.0.0"
+USER_AGENT = "licoryx_taxii/1.0.0"
 TAXII_20 = "2.0"
 TAXII_21 = "2.1"
 ```
 
 UCC realm for encrypted fields:
-`__REST_CREDENTIAL__#TA-taxii2#configs/conf-ta_taxii2_account` (accounts) and
-`__REST_CREDENTIAL__#TA-taxii2#configs/conf-ta_taxii2_settings` (proxy).
+`__REST_CREDENTIAL__#licoryx_taxii#configs/conf-licoryx_taxii_account` (accounts) and
+`__REST_CREDENTIAL__#licoryx_taxii#configs/conf-licoryx_taxii_settings` (proxy).
 Read them through `solnlib.conf_manager.ConfManager(session_key, APP_NAME,
 realm=...)`. `get_conf(name).get(stanza)` returns decrypted values.
 
 ## globalConfig.json
 
-`meta`: name `TA-taxii2`, restRoot `ta_taxii2`, version `1.0.0`,
+`meta`: name `licoryx_taxii`, restRoot `licoryx_taxii`, version `1.0.0`,
 displayName `Licoryx TAXII`, schemaVersion `0.0.8`
 (or whatever `ucc-gen` 6.x accepts), supportedThemes light/dark.
 
@@ -140,7 +140,7 @@ Table header: Name, TAXII server, Auth type, Username.
 
 `proxy_enabled`, `proxy_type` (http only, https proxies via CONNECT),
 `proxy_url`, `proxy_port`, `proxy_username`, `proxy_password` (encrypted).
-Stanza `proxy` in `ta_taxii2_settings.conf`.
+Stanza `proxy` in `licoryx_taxii_settings.conf`.
 
 ### Configuration → Logging tab (UCC `loggingTab`), stanza `logging`, field `loglevel`.
 
@@ -151,8 +151,8 @@ Stanza `proxy` in `ta_taxii2_settings.conf`.
 | name | text | | `^[a-zA-Z]\w*$` |
 | description | text | | free text |
 | url | text | | `https://...` Discovery URL **or** API Root URL (auto-detected). Validator: regex `^https://\S+$` |
-| api_root | singleSelect (dynamic, `createSearchChoice`) | | optional; when `url` is a discovery URL choose an API root by URL or by title; blank = server `default`, else first listed. Choices from `ta_taxii2_api_roots` (value = API root URL) |
-| collection | singleSelect (dynamic, `createSearchChoice`) | | collection **id or title** (TIF uses the collection name). Choices from `ta_taxii2_collections` (value = collection id) |
+| api_root | singleSelect (dynamic, `createSearchChoice`) | | optional; when `url` is a discovery URL choose an API root by URL or by title; blank = server `default`, else first listed. Choices from `licoryx_taxii_api_roots` (value = API root URL) |
+| collection | singleSelect (dynamic, `createSearchChoice`) | | collection **id or title** (TIF uses the collection name). Choices from `licoryx_taxii_collections` (value = collection id) |
 | skip_verification | checkbox | | form only, stripped by `taxii2_rh_feed` before saving (never in inputs.conf) |
 | taxii_version | singleSelect | `auto` | `auto`, `2.1`, `2.0` |
 | account | singleSelect (referenceName `account`) | | optional — blank = anonymous |
@@ -189,18 +189,18 @@ before the feed is saved. Built only with UCC 6.6 features (no custom JS).
 UCC generates restmap.conf / web.conf for them:
 
 ```
-[admin:ta_taxii2_api_roots]        match = /   members = ta_taxii2_api_roots
+[admin:licoryx_taxii_api_roots]        match = /   members = licoryx_taxii_api_roots
                                    capability.get = list_storage_passwords
-[admin_external:ta_taxii2_api_roots]
+[admin_external:licoryx_taxii_api_roots]
 handlerfile = taxii2_rh_api_roots.py  handleractions = list  handlerpersistentmode = true
 python.version = python3  python.required = 3.9, 3.13
-[expose:ta_taxii2_api_roots]       pattern = ta_taxii2_api_roots   methods = GET
-(same for ta_taxii2_collections / taxii2_rh_collections.py)
+[expose:licoryx_taxii_api_roots]       pattern = licoryx_taxii_api_roots   methods = GET
+(same for licoryx_taxii_collections / taxii2_rh_collections.py)
 ```
 
-* URLs: `GET /servicesNS/nobody/TA-taxii2/ta_taxii2_api_roots` and
-  `.../ta_taxii2_collections` (management port), or from the browser
-  `/<locale>/splunkd/__raw/servicesNS/nobody/TA-taxii2/ta_taxii2_{api_roots,collections}`.
+* URLs: `GET /servicesNS/nobody/licoryx_taxii/licoryx_taxii_api_roots` and
+  `.../licoryx_taxii_collections` (management port), or from the browser
+  `/<locale>/splunkd/__raw/servicesNS/nobody/licoryx_taxii/licoryx_taxii_{api_roots,collections}`.
 * Query parameters (`taxii2_common.lookup.LOOKUP_ARGS`): `url`, `account`,
   `api_root` (collections only), `taxii_version`, `use_proxy`. The UCC
   singleSelect sends `output_mode=json&count=-1` plus the current values of the
@@ -255,7 +255,7 @@ python.version = python3  python.required = 3.9, 3.13
 
 ### Verify on save (`restHandlerModule: taxii2_rh_feed`, `restHandlerClass: Taxii2FeedHandler`)
 
-The UCC-generated `bin/ta_taxii2_rh_taxii2_feed.py` imports the class and
+The UCC-generated `bin/licoryx_taxii_rh_taxii2_feed.py` imports the class and
 passes it to `admin_external.handle`. `Taxii2FeedHandler(AdminExternalHandler)`:
 
 1. pops `skip_verification` and `sample_preview` (`FORM_ONLY`) from the
@@ -281,7 +281,7 @@ passes it to `admin_external.handle`. `Taxii2FeedHandler(AdminExternalHandler)`:
    Correct the settings, or tick 'Save without verifying the connection' …`;
 5. then calls the stock `handleCreate` / `handleEdit`.
 
-Logs: `ta_taxii2_rest.log` (`action=lookup …`, `action=verify feed=…
+Logs: `licoryx_taxii_rest.log` (`action=lookup …`, `action=verify feed=…
 status=ok|error|skipped`), URLs redacted, no secrets.
 
 ## client.py — public interface
@@ -406,7 +406,7 @@ def build_auth(account: dict) -> TaxiiAuth
 def build_client(session_key, feed: dict, logger=None) -> TaxiiClient
     # feed = input stanza dict (url, account, taxii_version, timeout, use_proxy...)
 def list_feeds(service) -> list[dict]                # via splunklib service.inputs / or REST
-    #  GET /servicesNS/nobody/TA-taxii2/data/inputs/taxii2_feed?count=0&output_mode=json
+    #  GET /servicesNS/nobody/licoryx_taxii/data/inputs/taxii2_feed?count=0&output_mode=json
     #  returns [{"name":..., all stanza fields..., "disabled": bool}]
 def get_feed(service, name) -> dict                  # TaxiiError if not found
 def feed_meta(feed: dict) -> dict                    # normalised ints/defaults for weight, page_size, etc.
@@ -414,7 +414,7 @@ def feed_meta(feed: dict) -> dict                    # normalised ints/defaults 
 
 ## checkpoint.py — public interface
 
-KV store collection `ta_taxii2_checkpoints` (declared in `collections.conf`,
+KV store collection `licoryx_taxii_checkpoints` (declared in `collections.conf`,
 fields: `_key` = feed name, plus the state below). One document per feed:
 
 ```python
@@ -450,7 +450,7 @@ using `splunk.rest`'s management URI if available, else
 explicit `service` too. Custom search commands must NOT pass `self.service`: it
 is bound to the app the search runs in (e.g. `search`), where the KV store
 collection does not exist; they use `FeedCheckpoint(session_key=...,
-server_uri=searchinfo.splunkd_uri)` (owner nobody, app TA-taxii2).
+server_uri=searchinfo.splunkd_uri)` (owner nobody, app licoryx_taxii).
 
 If the checkpoint cannot be read, `FeedRunner.run` does not poll, because it
 would ingest the whole lookback again, and the checkpoint is not saved. A read
@@ -541,7 +541,7 @@ Three ways to look at a feed's data without indexing it or touching its
 checkpoint; all need `list_storage_passwords` and make a single objects
 request (one page, `limit` objects).
 
-### Endpoint `ta_taxii2_sample` (`bin/taxii2_rh_sample.py`, `taxii2_common/sample.py`)
+### Endpoint `licoryx_taxii_sample` (`bin/taxii2_rh_sample.py`, `taxii2_common/sample.py`)
 
 * Registered like the lookups (`options.restHandlers`, `capabilities.get =
   list_storage_passwords` in restmap.conf, exposed GET in web.conf); the
@@ -572,7 +572,7 @@ request (one page, `limit` objects).
   their values total `MAX_SAMPLE_CHARS` (4 MB), setting `truncated=1`,
   `more=1` and `count` to the rows returned. Errors: `ValueError` → 400 text,
   `TaxiiError` → 400 `Could not get a sample: <message> (HTTP n). <hint>`,
-  other → 500 with class name only. Log: `ta_taxii2_rest.log action=sample`.
+  other → 500 with class name only. Log: `licoryx_taxii_rest.log action=sample`.
 
 ### Form control `sample_preview` (UCC `type: custom`)
 
@@ -594,7 +594,7 @@ request (one page, `limit` objects).
   `skip_verification`, `FORM_ONLY`) and excludes it from the edit
   completion, so it never reaches inputs.conf (UCC still lists it in the
   generated inputs.conf.spec, like `skip_verification`).
-* Calls `GET /<locale>/splunkd/__raw/servicesNS/nobody/TA-taxii2/ta_taxii2_sample?output_mode=json&count=0&…`
+* Calls `GET /<locale>/splunkd/__raw/servicesNS/nobody/licoryx_taxii/licoryx_taxii_sample?output_mode=json&count=0&…`
   (`<locale>` = path before `/app/`), sends `X-Splunk-Form-Key` from the
   `splunkweb_csrf_token_<port>` cookie when present (GET needs none). Plain
   DOM: values only via `textContent`; no `innerHTML`, eval or external URLs
@@ -608,7 +608,7 @@ configurable), `customRow` (replaces the whole *more info* block) and per
 column `customCell`. The add-on adds a header column *Sample* (`field:
 sample_link`, not a stanza field) with `customCell: sample_link_cell`:
 `new Cell(globalConfig, serviceName, el, row, field)`, `render()` on each
-render → a link `/<locale>/app/TA-taxii2/taxii2_sample?form.feed=<encoded
+render → a link `/<locale>/app/licoryx_taxii/taxii2_sample?form.feed=<encoded
 name>`.
 
 ### Dashboard `taxii2_sample.xml` ("TAXII 2 Feed Sample", nav after Inputs)
@@ -662,11 +662,11 @@ shown by class name only. Errors are surfaced with
   `threat_feed`, `weight`, `threat_category`.
 * `macros.conf`: `taxii2_index` → `index=*` default ... better `(index=main OR index=*)`?
   use `index=*` with note to edit; `taxii2_events` → `` `taxii2_index` sourcetype="taxii2:stix" ``.
-* `collections.conf`: `ta_taxii2_checkpoints`, and `ta_taxii2_intel` (lookup
+* `collections.conf`: `licoryx_taxii_checkpoints`, and `licoryx_taxii_intel` (lookup
   for threat intel: `_key`, indicator_id, feed, observable_type, value, weight, threat_category,
   valid_from, valid_until, modified, revoked).
-* `transforms.conf`: `ta_taxii2_intel_lookup` (external_type = kvstore,
-  collection = ta_taxii2_intel, fields_list = ...).
+* `transforms.conf`: `licoryx_taxii_intel_lookup` (external_type = kvstore,
+  collection = licoryx_taxii_intel, fields_list = ...).
 * `savedsearches.conf`: `TAXII2 - Build Intel Lookup` (disabled by default,
   hourly, outputs the latest version per (feed, stix_id) of non-revoked indicators'
   observables to the KV lookup; a missing `revoked` counts as false (`isnull(revoked) OR
@@ -679,11 +679,11 @@ shown by class name only. Errors are surfaced with
     by `| taxii2feeds | fields name`) + button-less submit running `| taxii2test feed=$feed|s$`,
     collection browser (`| taxii2collections feed=$feed|s$`), sample objects (`| taxii2fetch`);
     the token is always inserted with the `|s` filter (no SPL injection from `form.feed`),
-    internal errors from `index=_internal source=*ta_taxii2*` and modular input exits
+    internal errors from `index=_internal source=*licoryx_taxii*` and modular input exits
     (`index=_internal sourcetype=splunkd component=ExecProcessor taxii2`), ingestion volume.
-* Logs: solnlib logger name `ta_taxii2_taxii2_feed` →
-  `$SPLUNK_HOME/var/log/splunk/ta_taxii2_taxii2_feed.log`; commands log to
-  `ta_taxii2_commands.log`.
+* Logs: solnlib logger name `licoryx_taxii_taxii2_feed` →
+  `$SPLUNK_HOME/var/log/splunk/licoryx_taxii_taxii2_feed.log`; commands log to
+  `licoryx_taxii_commands.log`.
 
 ## Tests (pytest, no Splunk needed)
 
@@ -692,12 +692,12 @@ document, an API root, collections, and paginated objects for **both** 2.0
 (Range/Content-Range, bundle) and 2.1 (limit/next/more), checks Basic/Bearer
 auth, can be told to return 429 once, 401, 406 for wrong Accept, etc.
 Client created with `allow_http=True` for tests. Tests set `sys.path` to
-`TA-taxii2/package/bin`.
+`licoryx_taxii/package/bin`.
 
 ## Build
 
-`scripts/build.sh`: create venv if needed, `ucc-gen build --source TA-taxii2/package
---config TA-taxii2/globalConfig.json --ta-version 1.0.0 -o output`,
-`ucc-gen package --path output/TA-taxii2 -o dist`, then
-`splunk-appinspect inspect dist/TA-taxii2-*.tar.gz --mode precert --included-tags cloud`.
+`scripts/build.sh`: create venv if needed, `ucc-gen build --source licoryx_taxii/package
+--config licoryx_taxii/globalConfig.json --ta-version 1.0.0 -o output`,
+`ucc-gen package --path output/licoryx_taxii -o dist`, then
+`splunk-appinspect inspect dist/licoryx_taxii-*.tar.gz --mode precert --included-tags cloud`.
 `output/`, `dist/`, venvs, `__pycache__` are git-ignored.

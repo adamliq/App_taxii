@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /*
- * End-to-end UI walkthrough for TA-taxii2 (Playwright + Chromium).
+ * End-to-end UI walkthrough for licoryx_taxii (Playwright + Chromium).
  *
  *   node e2e/ui_create.js [--reset] [--headed] [--no-run-risky]
  *
@@ -42,7 +42,7 @@ const WEB = process.env.SPLUNK_WEB || 'http://localhost:8000';
 const MGMT = process.env.SPLUNK_MGMT || 'https://localhost:8089';
 const USER = process.env.SPLUNK_USER || 'admin';
 const PASS = process.env.SPLUNK_PASSWORD || 'Chang3d!Pass';
-const APP = 'TA-taxii2';
+const APP = 'licoryx_taxii';
 const CRED = process.env.CRED_NAME || 'taxii_basic';
 const FEED = process.env.FEED_NAME || 'demo_feed';
 const FEED_URL = process.env.FEED_URL || 'https://localhost:8443/taxii2/';
@@ -308,6 +308,15 @@ async function restResetCheckpoint(request, name) {
   log(`reset: | taxii2reset feed=${name} -> HTTP ${r.status()} action=${m ? m[1] : '?'}`);
 }
 
+async function restExists(request, endpoint, name) {
+  const r = await request.get(`${MGMT}/servicesNS/nobody/${APP}/${endpoint}/${encodeURIComponent(name)}?output_mode=json`, {
+    headers: { Authorization: 'Basic ' + Buffer.from(USER + ':' + PASS).toString('base64') },
+    ignoreHTTPSErrors: true, // local test container's self-signed mgmt cert only
+    failOnStatusCode: false,
+  });
+  return r.status() === 200;
+}
+
 async function restDelete(request, endpoint, name) {
   const url = `${MGMT}/servicesNS/nobody/${APP}/${endpoint}/${encodeURIComponent(name)}`;
   const opts = {
@@ -567,7 +576,7 @@ async function editFeed(page, request) {
   await shot(page, '10_edit_feed.png');
   await clickSave(page, scope);
   await waitSaved(page, scope, 'feed_edit');
-  const url = `${MGMT}/servicesNS/nobody/${APP}/ta_taxii2_taxii2_feed/${encodeURIComponent(FEED)}?output_mode=json`;
+  const url = `${MGMT}/servicesNS/nobody/${APP}/licoryx_taxii_taxii2_feed/${encodeURIComponent(FEED)}?output_mode=json`;
   const opts = {
     headers: { Authorization: 'Basic ' + Buffer.from(USER + ':' + PASS).toString('base64') },
     ignoreHTTPSErrors: true, // local test container's self-signed mgmt cert only
@@ -603,9 +612,13 @@ async function main() {
   try {
     if (RESET) {
       step = 'reset';
-      await restDelete(context.request, 'ta_taxii2_taxii2_feed', FEED);
-      await restDelete(context.request, 'ta_taxii2_account', CRED);
-      await restResetCheckpoint(context.request, FEED);
+      // Clear the checkpoint while the feed still exists (taxii2reset needs
+      // the feed), then delete the feed and the credential.
+      if (await restExists(context.request, 'licoryx_taxii_taxii2_feed', FEED)) {
+        await restResetCheckpoint(context.request, FEED);
+      }
+      await restDelete(context.request, 'licoryx_taxii_taxii2_feed', FEED);
+      await restDelete(context.request, 'licoryx_taxii_account', CRED);
     }
     step = 'login'; await login(page);
     step = 'credential'; await createCredential(page, caPem);

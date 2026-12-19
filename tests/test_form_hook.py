@@ -10,7 +10,7 @@ import subprocess
 import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-HOOK = os.path.join(os.path.dirname(HERE), "TA-taxii2", "package", "appserver", "static",
+HOOK = os.path.join(os.path.dirname(HERE), "licoryx_taxii", "package", "appserver", "static",
                     "js", "build", "custom", "feed_form_hook.js")
 
 # Models BaseFormView.handleChange of UCC 6.x: every field that lists the

@@ -4,9 +4,9 @@
 #   | taxii2test feed=demo_feed
 #   | taxii2feeds
 #   search index=main sourcetype=taxii2:stix | stats count by stix_type   (polls up to ~3 min)
-#   GET ta_taxii2_sample ("Get sample"): success, limit cap, refusals, and
+#   GET licoryx_taxii_sample ("Get sample"): success, limit cap, refusals, and
 #       no checkpoint change / nothing indexed (feed disabled meanwhile)
-# and greps splunkd.log / ta_taxii2 logs (current Splunk start) for errors.
+# and greps splunkd.log / licoryx_taxii logs (current Splunk start) for errors.
 #
 # Environment: SPLUNK_MGMT (https://localhost:8089), SPLUNK_USER (admin),
 #   SPLUNK_PASSWORD (Chang3d!Pass), FEED_NAME (demo_feed), INDEX (main),
@@ -22,7 +22,7 @@ INDEX="${INDEX:-main}"
 CONTAINER="${CONTAINER:-splunk}"
 EXPECTED_MIN="${EXPECTED_MIN:-1}"
 WAIT_SECONDS="${WAIT_SECONDS:-180}"
-APP="TA-taxii2"
+APP="licoryx_taxii"
 CRED="${CRED_NAME:-taxii_basic}"
 FEED_URL="${FEED_URL:-https://localhost:8443/taxii2/}"
 
@@ -97,12 +97,12 @@ fi
 # credential must only ever be sent to its own server: a foreign origin is
 # refused with HTTP 400 before any outbound request.
 lookup() {  # $1 = endpoint, $2 = url; prints "<http status> <body>"
-    curl -ks -u "${AUTH}" -o /tmp/ta_taxii2_lookup.$$ -w '%{http_code}' -G \
+    curl -ks -u "${AUTH}" -o /tmp/licoryx_taxii_lookup.$$ -w '%{http_code}' -G \
         "${MGMT}/servicesNS/nobody/${APP}/$1" -d output_mode=json \
         --data-urlencode "url=$2" --data-urlencode "account=${CRED}"
-    printf ' '; tr -d '\n' < /tmp/ta_taxii2_lookup.$$; rm -f /tmp/ta_taxii2_lookup.$$
+    printf ' '; tr -d '\n' < /tmp/licoryx_taxii_lookup.$$; rm -f /tmp/licoryx_taxii_lookup.$$
 }
-for ep in ta_taxii2_api_roots ta_taxii2_collections; do
+for ep in licoryx_taxii_api_roots licoryx_taxii_collections; do
     res=$(lookup "${ep}" "https://localhost:9443/taxii2/")
     log "${ep} foreign origin -> $(printf '%s' "${res}" | cut -c1-300)"
     if [ "${res%% *}" = "400" ] && printf '%s' "${res}" | grep -q "is not configured for"; then
@@ -111,19 +111,19 @@ for ep in ta_taxii2_api_roots ta_taxii2_collections; do
         bad "${ep} did not refuse credential ${CRED} for a foreign origin"
     fi
 done
-res=$(lookup ta_taxii2_api_roots "${FEED_URL}")
+res=$(lookup licoryx_taxii_api_roots "${FEED_URL}")
 if [ "${res%% *}" = "200" ] && printf '%s' "${res}" | grep -q '"value"'; then
-    ok "ta_taxii2_api_roots lists API roots for the credential's own server"
+    ok "licoryx_taxii_api_roots lists API roots for the credential's own server"
 else
-    log "own server -> $(printf '%s' "${res}" | cut -c1-300)"; bad "ta_taxii2_api_roots failed for the credential's own server"
+    log "own server -> $(printf '%s' "${res}" | cut -c1-300)"; bad "licoryx_taxii_api_roots failed for the credential's own server"
 fi
-FEED_EP="${MGMT}/servicesNS/nobody/${APP}/ta_taxii2_taxii2_feed/${FEED}"
+FEED_EP="${MGMT}/servicesNS/nobody/${APP}/licoryx_taxii_taxii2_feed/${FEED}"
 stored_root=$(curl -ks -u "${AUTH}" "${FEED_EP}?output_mode=json" | python3 -c \
     'import json,sys; print(json.load(sys.stdin)["entry"][0]["content"].get("api_root") or "")' 2>/dev/null)
 if [ -n "${stored_root}" ]; then
-    code=$(curl -ks -u "${AUTH}" -o /tmp/ta_taxii2_edit.$$ -w '%{http_code}' "${FEED_EP}" \
+    code=$(curl -ks -u "${AUTH}" -o /tmp/licoryx_taxii_edit.$$ -w '%{http_code}' "${FEED_EP}" \
         -d output_mode=json --data-urlencode "api_root=")
-    body=$(tr -d '\n' < /tmp/ta_taxii2_edit.$$ | cut -c1-300); rm -f /tmp/ta_taxii2_edit.$$
+    body=$(tr -d '\n' < /tmp/licoryx_taxii_edit.$$ | cut -c1-300); rm -f /tmp/licoryx_taxii_edit.$$
     after=$(curl -ks -u "${AUTH}" "${FEED_EP}?output_mode=json" | python3 -c \
         'import json,sys; print(json.load(sys.stdin)["entry"][0]["content"].get("api_root") or "")' 2>/dev/null)
     if [ "${code}" = "400" ] && printf '%s' "${body}" | grep -q "API root was cleared" \
@@ -155,15 +155,15 @@ else
     bad "no taxii2:stix events in index=${INDEX} after ${WAIT_SECONDS}s"
 fi
 
-# --- 3b. "Get sample" (GET ta_taxii2_sample) ---------------------------------------
+# --- 3b. "Get sample" (GET licoryx_taxii_sample) ---------------------------------------
 # The sample is read only: it must not change the feed's checkpoint or index
 # anything.  The feed is disabled meanwhile so its own polls cannot change
 # either, and re-enabled afterwards.
-SAMPLE_EP="${MGMT}/servicesNS/nobody/${APP}/ta_taxii2_sample"
+SAMPLE_EP="${MGMT}/servicesNS/nobody/${APP}/licoryx_taxii_sample"
 sample() {  # args: curl -d/--data-urlencode pairs; prints "<http status> <body>"
-    curl -ks -u "${AUTH}" -o /tmp/ta_taxii2_sample.$$ -w '%{http_code}' -G "${SAMPLE_EP}" \
+    curl -ks -u "${AUTH}" -o /tmp/licoryx_taxii_sample.$$ -w '%{http_code}' -G "${SAMPLE_EP}" \
         -d output_mode=json -d count=0 "$@"
-    printf ' '; tr -d '\n' < /tmp/ta_taxii2_sample.$$; rm -f /tmp/ta_taxii2_sample.$$
+    printf ' '; tr -d '\n' < /tmp/licoryx_taxii_sample.$$; rm -f /tmp/licoryx_taxii_sample.$$
 }
 sample_summary() {  # stdin: "<status> <json>"; prints "count=.. limit=.. more=.. objects=.. version=.."
     python3 -c '
@@ -191,9 +191,9 @@ event_count() {
 feed_toggle() {  # $1 = enable|disable (UCC handlers take disabled=0/1, like the UI toggle)
     local flag=0; [ "$1" = "disable" ] && flag=1
     curl -ks -u "${AUTH}" -o /dev/null -w '%{http_code}' \
-        "${MGMT}/servicesNS/nobody/${APP}/ta_taxii2_taxii2_feed/${FEED}" -d "disabled=${flag}"
+        "${MGMT}/servicesNS/nobody/${APP}/licoryx_taxii_taxii2_feed/${FEED}" -d "disabled=${flag}"
 }
-log "GET ta_taxii2_sample (feed ${FEED} disabled meanwhile: HTTP $(feed_toggle disable))"
+log "GET licoryx_taxii_sample (feed ${FEED} disabled meanwhile: HTTP $(feed_toggle disable))"
 sleep 5
 cp_before=$(cp_state); ev_before=$(event_count)
 
@@ -272,12 +272,12 @@ log "feed ${FEED} re-enabled: HTTP $(feed_toggle enable)"
 # step 2b (foreign-origin lookup, blanked API root) and the sample of the
 # Restricted collection (step 3b, ui_sample.js) provoke on purpose
 # (splunkd logs every rejected admin request as ERROR).
-log "errors in ta_taxii2 / splunkd logs (container ${CONTAINER})"
-# ta_taxii2 logs: "log_level=ERROR" lines written since splunkd started.
+log "errors in licoryx_taxii / splunkd logs (container ${CONTAINER})"
+# licoryx_taxii logs: "log_level=ERROR" lines written since splunkd started.
 started=$(curl -ks -u "${AUTH}" "${MGMT}/services/server/info?output_mode=json" | python3 -c \
     'import json,sys; print(json.load(sys.stdin)["entry"][0]["content"].get("startup_time") or 0)' 2>/dev/null)
 ta_err=$(docker exec -u splunk "${CONTAINER}" bash -c \
-    "grep -hE 'log_level=(ERROR|CRITICAL) ' /opt/splunk/var/log/splunk/ta_taxii2*.log 2>/dev/null" \
+    "grep -hE 'log_level=(ERROR|CRITICAL) ' /opt/splunk/var/log/splunk/licoryx_taxii*.log 2>/dev/null" \
     | python3 -c '
 import calendar, sys, time
 since = float(sys.argv[1] or 0)
@@ -291,7 +291,7 @@ for line in sys.stdin:
 ' "${started:-0}" | tail -n 20 || true)
 sd_err=$(docker exec -u splunk "${CONTAINER}" bash -c \
     "awk '/ loader .* Splunkd starting/{buf=\"\"} {buf=buf \$0 \"\\n\"} END{printf \"%s\", buf}' /opt/splunk/var/log/splunk/splunkd.log 2>/dev/null \\
-     | grep -hiE 'ERROR.*(taxii|TA-taxii2)' \\
+     | grep -hiE 'ERROR.*(taxii|licoryx_taxii)' \\
      | grep -v 'Could not find object id=' \\
      | grep -v 'AdminManagerExternal .* Could not verify the TAXII feed' \\
      | grep -v 'AdminManagerExternal .* is not configured for https://localhost:9443' \\
@@ -299,7 +299,7 @@ sd_err=$(docker exec -u splunk "${CONTAINER}" bash -c \
      | grep -v \"AdminManagerExternal .* Could not get a sample: Collection 'Restricted'\" | tail -n 20 | cut -c1-400" || true)
 ta_files=$(docker exec -u splunk "${CONTAINER}" bash -c "ls /opt/splunk/var/log/splunk/ | grep -i taxii" || true)
 log "ta log files: $(echo ${ta_files})"
-if [ -n "${ta_err}" ]; then printf '%s\n' "${ta_err}" | sed 's/^/    /'; bad "ERROR lines in ta_taxii2 logs"; else ok "no ERROR lines in ta_taxii2 logs"; fi
+if [ -n "${ta_err}" ]; then printf '%s\n' "${ta_err}" | sed 's/^/    /'; bad "ERROR lines in licoryx_taxii logs"; else ok "no ERROR lines in licoryx_taxii logs"; fi
 if [ -n "${sd_err}" ]; then printf '%s\n' "${sd_err}" | sed 's/^/    /'; bad "taxii-related ERROR lines in splunkd.log"; else ok "no taxii-related ERROR lines in splunkd.log"; fi
 
 # --- summary ---------------------------------------------------------------------

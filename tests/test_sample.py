@@ -1,4 +1,4 @@
-"""Tests for "Get sample" (taxii2_common.sample, the ta_taxii2_sample REST
+"""Tests for "Get sample" (taxii2_common.sample, the licoryx_taxii_sample REST
 handler, the form control / Inputs-table cell JS and the sample dashboard),
 against the mock TAXII server.  No Splunk needed: splunkd modules are stubs
 (see test_lookup.py)."""
@@ -25,7 +25,7 @@ from test_lookup import Env, _AdminError, _stub_admin, conf_info  # noqa: E402
 SECRET = "Sample-S3cret-Never-Returned"
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
-PACKAGE = os.path.join(REPO, "TA-taxii2", "package")
+PACKAGE = os.path.join(REPO, "licoryx_taxii", "package")
 CUSTOM_JS = os.path.join(PACKAGE, "appserver", "static", "js", "build", "custom")
 
 
@@ -505,13 +505,13 @@ def test_feed_handler_drops_sample_field(monkeypatch, env, basic_server):
 # --------------------------------------------------------------------------
 
 def global_config():
-    with open(os.path.join(REPO, "TA-taxii2", "globalConfig.json")) as handle:
+    with open(os.path.join(REPO, "licoryx_taxii", "globalConfig.json")) as handle:
         return json.load(handle)
 
 
 def test_global_config_declares_sample_endpoint_and_control():
     cfg = global_config()
-    handler = [h for h in cfg["options"]["restHandlers"] if h["endpoint"] == "ta_taxii2_sample"]
+    handler = [h for h in cfg["options"]["restHandlers"] if h["endpoint"] == "licoryx_taxii_sample"]
     assert len(handler) == 1
     handler = handler[0]
     assert handler["capabilities"] == {"get": "list_storage_passwords"}
@@ -575,7 +575,7 @@ class Node {
     find(pred, out) { out = out || []; if (pred(this)) out.push(this);
         this.children.forEach((c) => c.find(pred, out)); return out; }
 }
-global.window = { location: { pathname: '/en-US/app/TA-taxii2/inputs', port: '8000' },
+global.window = { location: { pathname: '/en-US/app/licoryx_taxii/inputs', port: '8000' },
     setTimeout, clearTimeout };
 global.document = { createElement: (t) => new Node(t),
     cookie: 'splunkweb_csrf_token_8000=tok123; other=1' };
@@ -640,7 +640,7 @@ def test_form_control_and_cell_js(tmp_path):
     assert proc.returncode == 0, proc.stderr.decode()
     out = json.loads(proc.stdout.decode())
     url = out["url"]
-    assert url.startswith("/en-US/splunkd/__raw/servicesNS/nobody/TA-taxii2/ta_taxii2_sample?")
+    assert url.startswith("/en-US/splunkd/__raw/servicesNS/nobody/licoryx_taxii/licoryx_taxii_sample?")
     for part in ("output_mode=json", "count=0", "account=acct", "taxii_version=2.1",
                  "use_proxy=1", "collection=C1", "types=indicator", "limit=10",
                  "url=https%3A%2F%2Ftaxii.example.com%2Ftaxii2%2F"):
@@ -652,7 +652,7 @@ def test_form_control_and_cell_js(tmp_path):
                                 "ip: 1.2.3.4"]
     assert out["pre"] == ['{"id": "indicator--1"}']
     assert out["updates"] == 0 and out["setValueCalls"] == 0
-    assert out["links"] == [["/en-US/app/TA-taxii2/taxii2_sample?form.feed=demo_feed",
+    assert out["links"] == [["/en-US/app/licoryx_taxii/taxii2_sample?form.feed=demo_feed",
                              "Get sample"]]
     assert out["calls"] == 1 and "collection" in out["status2"]
 

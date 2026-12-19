@@ -51,7 +51,7 @@ if [ ! -s "${CERT_DIR}/ca.pem" ] || [ ! -s "${CERT_DIR}/server.pem" ]; then
     (
         cd "${CERT_DIR}"
         openssl req -x509 -newkey rsa:2048 -nodes -days 825 \
-            -keyout ca.key -out ca.pem -subj "/CN=TA-taxii2 e2e test CA" \
+            -keyout ca.key -out ca.pem -subj "/CN=licoryx_taxii e2e test CA" \
             -addext "basicConstraints=critical,CA:TRUE" \
             -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null
         openssl req -newkey rsa:2048 -nodes -keyout server.key -out server.csr \

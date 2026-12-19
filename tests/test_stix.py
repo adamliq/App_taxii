@@ -9,7 +9,7 @@ import time
 import pytest
 
 _BIN = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), os.pardir, "TA-taxii2", "package", "bin")
+    os.path.join(os.path.dirname(__file__), os.pardir, "licoryx_taxii", "package", "bin")
 )
 if _BIN not in sys.path:
     sys.path.insert(0, _BIN)

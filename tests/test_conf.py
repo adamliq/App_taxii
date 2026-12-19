@@ -10,7 +10,7 @@ import os
 import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PACKAGE = os.path.join(os.path.dirname(HERE), "TA-taxii2", "package")
+PACKAGE = os.path.join(os.path.dirname(HERE), "licoryx_taxii", "package")
 
 
 def read(*parts):

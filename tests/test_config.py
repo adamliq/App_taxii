@@ -103,7 +103,7 @@ def test_get_account_decrypted_with_account_realm(splunk):
     assert account["api_key"] is None and account["client_cert_pem"] is None
     assert "eai:appName" not in account and "disabled" not in account
     assert splunk.managers == [("SESSION", APP_NAME, ACCOUNT_REALM)]
-    assert ACCOUNT_REALM == "__REST_CREDENTIAL__#TA-taxii2#configs/conf-ta_taxii2_account"
+    assert ACCOUNT_REALM == "__REST_CREDENTIAL__#licoryx_taxii#configs/conf-licoryx_taxii_account"
 
 
 def test_get_account_blank_is_anonymous(splunk):
@@ -410,7 +410,7 @@ class FakeKVData(object):
 class FakeKVService(object):
     def __init__(self):
         self.data = FakeKVData()
-        self.kvstore = {"ta_taxii2_checkpoints": types.SimpleNamespace(data=self.data)}
+        self.kvstore = {"licoryx_taxii_checkpoints": types.SimpleNamespace(data=self.data)}
 
 
 def test_feed_checkpoint_kvstore_roundtrip(splunk):
