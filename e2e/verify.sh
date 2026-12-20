@@ -347,13 +347,16 @@ log "feed ${FEED} re-enabled: HTTP $(feed_toggle enable)"
 # ui_create.js --reset, and the rejections that ui_create.js (verify-on-save)
 # step 2b (foreign-origin lookup, blanked API root) and the sample of the
 # Restricted collection (step 3b, ui_sample.js) provoke on purpose
-# (splunkd logs every rejected admin request as ERROR).
+# (splunkd logs every rejected admin request as ERROR). In the add-on's own
+# logs, the taxii2fetch error from ui_sample.js step (c) (dashboard opened with
+# added_after=garbage to check the error title) is ignored too.
 log "errors in licoryx_taxii / splunkd logs (container ${CONTAINER})"
 # licoryx_taxii logs: "log_level=ERROR" lines written since splunkd started.
 started=$(curl -ks -u "${AUTH}" "${MGMT}/services/server/info?output_mode=json" | python3 -c \
     'import json,sys; print(json.load(sys.stdin)["entry"][0]["content"].get("startup_time") or 0)' 2>/dev/null)
 ta_err=$(docker exec -u splunk "${CONTAINER}" bash -c \
     "grep -hE 'log_level=(ERROR|CRITICAL) ' /opt/splunk/var/log/splunk/licoryx_taxii*.log 2>/dev/null" \
+    | grep -v "command=taxii2fetch action=error .*Invalid added_after 'garbage'" \
     | python3 -c '
 import calendar, sys, time
 since = float(sys.argv[1] or 0)
