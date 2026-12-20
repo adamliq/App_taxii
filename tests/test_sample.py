@@ -363,6 +363,156 @@ def test_fetch_sample_bounds_the_whole_response(monkeypatch):
 
 
 # --------------------------------------------------------------------------
+# Formatted STIX bundle
+# --------------------------------------------------------------------------
+
+UUID4_RE = re.compile(r"^bundle--[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+
+
+def test_parse_format():
+    assert sample.parse_format(None) == "objects"
+    assert sample.parse_format([""]) == "objects"
+    assert sample.parse_format(["Both"]) == "both"
+    assert sample.parse_format("bundle") == "bundle"
+    for bad in ("json", "table", "bundle,objects"):
+        with pytest.raises(ValueError):
+            sample.parse_format(bad)
+
+
+def _ordered_objects():
+    # Keys deliberately not in sorted order; non-ASCII text; nested values.
+    return [
+        collections.OrderedDict([
+            ("type", "indicator"), ("spec_version", "2.1"), ("id", "indicator--b"),
+            ("name", u"B\u00f6se IP \u2013 \u65e5\u672c"), ("pattern_type", "stix"),
+            ("pattern", "[ipv4-addr:value = '198.51.100.7']"), ("created", "2024-01-01T00:00:00Z"),
+            ("modified", "2024-01-02T00:00:00Z"), ("valid_from", "2024-01-01T00:00:00Z"),
+            ("labels", ["a", "b"]), ("x_vendor", {"z": 1, "a": [True, None, 1.5]})]),
+        collections.OrderedDict([("type", "malware"), ("id", "malware--a"),
+                                 ("name", "Evil"), ("is_family", False)]),
+    ]
+
+
+def test_build_bundle_21_is_the_objects_as_received():
+    objects = _ordered_objects()
+    before = json.dumps(objects)
+    info = sample.build_bundle(objects, "2.1")
+    text = info["bundle"]
+    assert UUID4_RE.match(info["bundle_id"])
+    bundle = json.loads(text, object_pairs_hook=collections.OrderedDict)
+    assert list(bundle) == ["type", "id", "objects"]
+    assert bundle["type"] == "bundle" and bundle["id"] == info["bundle_id"]
+    # Exactly the original objects, in order, keys in the server's order.
+    assert bundle["objects"] == objects
+    assert [list(o) for o in bundle["objects"]] == [list(o) for o in objects]
+    assert json.dumps(objects) == before  # not modified
+    assert "x_splunk_taxii2" not in text
+    # Pretty-printed with indent 2, non-ASCII kept as is.
+    assert text == json.dumps(bundle, indent=2, ensure_ascii=False)
+    assert u"B\u00f6se IP \u2013 \u65e5\u672c" in text and "\\u00f6" not in text
+    assert text.startswith('{\n  "type": "bundle",\n  "id": "bundle--')
+    assert info["bundle_count"] == info["bundle_total"] == "2"
+    assert info["bundle_truncated"] == "0" and info["bundle_chars"] == str(len(text))
+    assert info["bundle_spec_version"] == "2.1"
+    assert all(isinstance(v, str) for v in info.values())
+    # A new id per bundle.
+    assert sample.build_bundle(objects, "2.1")["bundle_id"] != info["bundle_id"]
+
+
+def test_build_bundle_20_has_spec_version():
+    objects = [{"type": "indicator", "id": "indicator--1", "labels": ["x"]}]
+    info = sample.build_bundle(objects, "2.0")
+    bundle = json.loads(info["bundle"], object_pairs_hook=collections.OrderedDict)
+    assert list(bundle) == ["type", "id", "spec_version", "objects"]
+    assert bundle["spec_version"] == "2.0" and info["bundle_spec_version"] == "2.0"
+    assert bundle["objects"] == objects
+    # Unknown version: STIX 2.1 form.
+    assert "spec_version" not in json.loads(sample.build_bundle(objects, "")["bundle"])
+
+
+def test_build_bundle_empty_and_junk():
+    info = sample.build_bundle([None, "junk"], "2.1")
+    assert json.loads(info["bundle"])["objects"] == []
+    assert info["bundle_count"] == info["bundle_total"] == "0"
+    assert info["bundle_truncated"] == "0"
+
+
+def test_build_bundle_keeps_whole_objects_within_the_bound():
+    objects = [{"type": "indicator", "id": "indicator--{0}".format(i), "name": u"n\u00e9" * i,
+                "nested": {"list": list(range(i % 7))}} for i in range(40)]
+    full = sample.build_bundle(objects, "2.1")
+    size = len(full["bundle"])
+    for limit in list(range(size - 600, size + 2)) + [200, 50]:
+        info = sample.build_bundle(objects, "2.1", max_chars=limit)
+        text = info["bundle"]
+        assert len(text) <= limit or info["bundle_count"] == "0"
+        bundle = json.loads(text)
+        count = int(info["bundle_count"])
+        assert bundle["objects"] == objects[:count]  # whole objects, in order
+        assert info["bundle_total"] == "40"
+        assert info["bundle_truncated"] == ("1" if count < 40 else "0")
+        if count < 40:  # the next object would not have fitted
+            bigger = sample.build_bundle(objects[:count + 1], "2.1", max_chars=10 ** 9)
+            assert len(bigger["bundle"]) > limit
+    # The default bound is the response bound (4 MB).
+    assert sample.MAX_BUNDLE_CHARS == sample.MAX_SAMPLE_CHARS
+
+
+def test_build_bundle_default_bound(monkeypatch):
+    monkeypatch.setattr(sample, "MAX_BUNDLE_CHARS", 300)
+    info = sample.build_bundle([{"type": "x", "id": "x--{0}".format(i), "v": "v" * 50}
+                                for i in range(10)], "2.1")
+    assert len(info["bundle"]) <= 300 and info["bundle_truncated"] == "1"
+    assert 0 < int(info["bundle_count"]) < 10
+
+
+def test_sample_formats(env, basic_server):
+    plain = run(env, **form(basic_server, limit="3"))
+    assert plain["summary"]["format"] == "objects"
+    assert not any(k.startswith("bundle") for k in plain["summary"])  # no extra size
+    both = run(env, **form(basic_server, limit="3", format="both"))
+    summary = both["summary"]
+    assert summary["format"] == "both" and len(both["objects"]) == 3
+    bundle = json.loads(summary["bundle"])
+    assert summary["bundle_count"] == "3" and summary["bundle_truncated"] == "0"
+    assert bundle["objects"] == basic_server.objects[:3]
+    assert [o["stix_id"] for o in both["objects"]] == [o["id"] for o in bundle["objects"]]
+    assert "x_splunk_taxii2" not in summary["bundle"]
+    assert "spec_version" not in bundle and UUID4_RE.match(bundle["id"])
+    only = run(env, **form(basic_server, limit="4", format="bundle"))
+    assert only["objects"] == [] and only["summary"]["count"] == "4"
+    assert len(json.loads(only["summary"]["bundle"])["objects"]) == 4
+    assert len(object_requests(basic_server)) == 3  # one TAXII request per sample
+    with pytest.raises(ValueError):
+        run(env, **form(basic_server, format="xml"))
+    assert len(object_requests(basic_server)) == 3
+
+
+def test_sample_bundle_20(env, server_20):
+    result = run(env, **form(server_20, limit="2", taxii_version="2.0", format="bundle"))
+    bundle = json.loads(result["summary"]["bundle"],
+                        object_pairs_hook=collections.OrderedDict)
+    assert list(bundle)[:3] == ["type", "id", "spec_version"]
+    assert bundle["spec_version"] == "2.0"
+    assert bundle["objects"] == server_20.objects[:2]
+    assert result["summary"]["bundle_spec_version"] == "2.0"
+
+
+def test_fetch_sample_bundle_bound(monkeypatch):
+    feed = {"url": "https://taxii.example/taxii2/", "collection": "c1", "name": "f"}
+    objects = _oversized(10)
+    monkeypatch.setattr(sample, "MAX_BUNDLE_CHARS", 1024 * 1024)
+    result = sample.fetch_sample(_FakeClient(objects), feed, limit=10, fmt="bundle")
+    summary = result["summary"]
+    assert summary["bundle_truncated"] == "1" and summary["truncated"] == "1"
+    assert summary["more"] == "1"
+    count = int(summary["bundle_count"])
+    assert 0 < count < 10 and summary["count"] == str(count)
+    assert len(summary["bundle"]) <= 1024 * 1024
+    assert json.loads(summary["bundle"])["objects"] == objects[:count]  # not cut
+
+
+# --------------------------------------------------------------------------
 # REST handler
 # --------------------------------------------------------------------------
 
@@ -429,6 +579,24 @@ def test_handler_returns_summary_then_objects(handler_module, basic_server):
     assert all(info_factory[n]["kind"] == "object" for n in names[1:])
     assert all("name" not in item and "id" not in item for item in info_factory.values())
     assert SECRET not in json.dumps(info_factory)
+
+
+def test_handler_returns_bundle_on_the_summary(handler_module, basic_server):
+    handler = make_handler(handler_module, **form(basic_server, limit="2", format="both"))
+    info_factory = collections.defaultdict(dict)
+    handler.handleList(info_factory)
+    assert sorted(info_factory) == ["000000", "000001", "000002"]
+    summary = info_factory["000000"]
+    assert summary["format"] == "both" and summary["bundle_count"] == "2"
+    assert json.loads(summary["bundle"])["objects"] == basic_server.objects[:2]
+    assert all("bundle" not in info_factory[n] for n in ("000001", "000002"))
+    handler = make_handler(handler_module, **form(basic_server, limit="2", format="bundle"))
+    info_factory = collections.defaultdict(dict)
+    handler.handleList(info_factory)
+    assert sorted(info_factory) == ["000000"]
+    handler = make_handler(handler_module, **form(basic_server, format="nope"))
+    with pytest.raises(handler_module.admin.ArgValidationException):
+        handler.handleList(conf_info())
 
 
 def test_handler_requires_capability(handler_module, basic_server):
@@ -539,6 +707,23 @@ def test_sample_dashboard_and_nav():
     assert len(fetch) == 1  # one outbound request per search; panels post-process it
     assert "feed=$feed|s$" in fetch[0] and "types=$types|s$" in fetch[0]
     assert "added_after=$added_after|s$" in fetch[0] and "limit=$limit$" in fetch[0]
+    # The same search also returns the formatted STIX bundle (format=both): the
+    # object panels keep kind="object", the bundle panel kind="bundle".
+    assert "format=both" in fetch[0]
+    post = [q for q in queries if "taxii2fetch" not in q and "taxii2feeds" not in q]
+    assert post and all(q.lstrip().startswith('| where kind=') for q in post)
+    assert len([q for q in post if 'kind="bundle"' in q]) == 1
+    assert "Formatted STIX bundle" in xml
+    # The bundle title is reset while the search runs and never shows raw
+    # $result.*$ tokens when the search fails (no rows): the 0-row condition
+    # must come first inside <done>.
+    bundle = re.search(r'<search base="sample">\s*<query>[^<]*kind="bundle".*?</search>', xml, re.S).group(0)
+    assert re.search(r"<progress>\s*<set token=\"bundle_note\">", bundle)
+    done = re.search(r"<done>(.*?)</done>", bundle, re.S).group(1)
+    conds = re.findall(r"<condition( match=\"[^\"]*\")?>(.*?)</condition>", done, re.S)
+    assert conds[0][0] == " match=\"'job.resultCount'==0\""
+    assert "$result." not in conds[0][1] and "bundle_note" in conds[0][1]
+    assert conds[-1][0] == ""
     for choice in ("10", "25", "50", "100"):
         assert '<choice value="{0}">'.format(choice) in xml
     assert "not indexed" in xml.lower() or "nothing is indexed" in xml.lower()
@@ -575,9 +760,22 @@ class Node {
     find(pred, out) { out = out || []; if (pred(this)) out.push(this);
         this.children.forEach((c) => c.find(pred, out)); return out; }
 }
+class TextNode {
+    constructor(text) { this._text = String(text); this.children = []; this.tagName = '#text';
+        this.attrs = {}; this.style = {}; }
+    get textContent() { return this._text; }
+    find(pred, out) { out = out || []; if (pred(this)) out.push(this); return out; }
+}
+const clipboard = [];
+const blobs = [];
 global.window = { location: { pathname: '/en-US/app/licoryx_taxii/inputs', port: '8000' },
-    setTimeout, clearTimeout };
+    setTimeout: (f, ms) => (ms > 5000 ? 0 : setTimeout(f, ms)), clearTimeout,
+    navigator: { clipboard: { writeText: async (t) => { clipboard.push(t); } } },
+    Blob: class { constructor(parts, opts) { this.parts = parts; this.opts = opts; } },
+    URL: { createObjectURL: (b) => { blobs.push(b); return 'blob:x'; },
+        revokeObjectURL: () => {} } };
 global.document = { createElement: (t) => new Node(t),
+    createTextNode: (t) => new TextNode(t), body: new Node('body'),
     cookie: 'splunkweb_csrf_token_8000=tok123; other=1' };
 const calls = [];
 const payload = JSON.parse(process.argv[3]);
@@ -603,6 +801,38 @@ const out = {};
     out.status = c.status.textContent;
     out.cells = el.find((n) => n.tagName === 'td').map((n) => n.textContent);
     out.pre = el.find((n) => n.tagName === 'pre').map((n) => n.textContent);
+    // Table | STIX switch.
+    const tabs = el.find((n) => n.attrs.role === 'tab');
+    out.tabs = tabs.map((t) => [t.textContent, t.attrs['aria-selected'], t.tabIndex]);
+    const panels = el.find((n) => n.attrs.role === 'tabpanel');
+    out.panelsBefore = panels.map((p) => p.style.display || '');
+    const ev = (extra) => Object.assign({ preventDefault() {}, stopPropagation() {} }, extra);
+    tabs[0].listeners.keydown(ev({ key: 'ArrowRight' }));
+    out.tabsAfterKey = tabs.map((t) => [t.attrs['aria-selected'], t.tabIndex]);
+    out.panelsAfter = panels.map((p) => p.style.display || '');
+    tabs[1].listeners.keydown(ev({ key: 'Home' }));
+    out.viewAfterHome = c.view;
+    tabs[1].listeners.click(ev({}));
+    out.viewAfterClick = c.view;
+    const stix = el.find((n) => n.attrs['data-test'] === 'taxii2-sample-bundle')[0];
+    out.bundle = stix ? stix.textContent : null;
+    out.spans = stix ? stix.find((n) => n.tagName === 'span').map((n) => [n.textContent,
+        n.style.color || '', n.style.fontWeight || '']) : [];
+    out.truncatedNote = el.find((n) => n.attrs['data-test'] === 'taxii2-sample-bundle-truncated')
+        .map((n) => n.textContent);
+    const byTest = (name) => el.find((n) => n.attrs['data-test'] === name)[0];
+    byTest('taxii2-sample-copy').listeners.click(ev({}));
+    await new Promise((r) => setTimeout(r, 10));
+    out.clipboard = clipboard;
+    out.copyStatus = byTest('taxii2-sample-copy-status').textContent;
+    const appended = [];
+    const realAppend = document.body.appendChild.bind(document.body);
+    document.body.appendChild = (n) => { appended.push(n); n.click = () => { n.clicked = true; };
+        return realAppend(n); };
+    byTest('taxii2-sample-download').listeners.click(ev({}));
+    out.download = appended.map((a) => [a.download, a.href, !!a.clicked]);
+    out.blob = blobs.map((b) => [b.parts.join(''), b.opts.type]);
+    out.bodyChildren = document.body.children.length;
     out.updates = updates;
     out.setValueCalls = setValueCalls;
     const Cell = load(process.argv[2] + '/sample_link_cell.js');
@@ -623,10 +853,16 @@ const out = {};
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_form_control_and_cell_js(tmp_path):
+    bundle = json.dumps({"type": "bundle", "id": "bundle--1", "objects": [
+        {"id": "indicator--1", "name": "<b>x</b>", "n": -1.5e3, "ok": True, "v": None}]},
+        indent=2)
     payload = {"entry": [
         {"name": "000000", "content": {"kind": "summary", "count": "1", "more": "1",
                                        "taxii_version": "2.1", "elapsed_ms": "12",
-                                       "collection_title": "Indicators"}},
+                                       "collection_title": "Indicators",
+                                       "bundle": bundle, "bundle_count": "1",
+                                       "bundle_total": "2", "bundle_truncated": "1",
+                                       "bundle_spec_version": "2.1"}},
         {"name": "000001", "content": {"kind": "object", "type": "indicator",
                                        "stix_name": "<img src=x onerror=alert(1)>",
                                        "stix_id": "indicator--1", "modified": "2024",
@@ -643,14 +879,32 @@ def test_form_control_and_cell_js(tmp_path):
     assert url.startswith("/en-US/splunkd/__raw/servicesNS/nobody/licoryx_taxii/licoryx_taxii_sample?")
     for part in ("output_mode=json", "count=0", "account=acct", "taxii_version=2.1",
                  "use_proxy=1", "collection=C1", "types=indicator", "limit=10",
-                 "url=https%3A%2F%2Ftaxii.example.com%2Ftaxii2%2F"):
+                 "format=both", "url=https%3A%2F%2Ftaxii.example.com%2Ftaxii2%2F"):
         assert part in url
+    assert "name=" not in url  # the feed name is only used for the file name
     assert out["headers"]["X-Splunk-Form-Key"] == "tok123"
     assert "1 object" in out["status"] and "more on server: yes" in out["status"]
     assert "TAXII 2.1" in out["status"]
     assert out["cells"][:4] == ["indicator", "<img src=x onerror=alert(1)>", "2024",
                                 "ip: 1.2.3.4"]
-    assert out["pre"] == ['{"id": "indicator--1"}']
+    assert out["pre"] == ['{"id": "indicator--1"}', bundle]
+    # View switch: ARIA tabs, keyboard operable, table first.
+    assert out["tabs"] == [["Table", "true", 0], ["STIX", "false", -1]]
+    assert out["panelsBefore"] == ["", "none"]
+    assert out["tabsAfterKey"] == [["false", -1], ["true", 0]]
+    assert out["panelsAfter"] == ["none", ""]
+    assert out["viewAfterHome"] == "table" and out["viewAfterClick"] == "stix"
+    # The bundle text unchanged, highlighted with spans (textContent only).
+    assert out["bundle"] == bundle
+    spans = dict((t, (color, weight)) for t, color, weight in out["spans"])
+    assert spans['"id"'][1] == "600" and spans['"<b>x</b>"'][0]
+    assert spans["-1500.0"][0] and spans["true"][0] and spans["null"][0]
+    assert spans["-1500.0"][0] != spans["true"][0] != spans['"<b>x</b>"'][0]
+    assert out["truncatedNote"] and "1 of 2" in out["truncatedNote"][0]
+    assert out["clipboard"] == [bundle] and "Copied" in out["copyStatus"]
+    assert out["download"] == [["n1_sample_stix.json", "blob:x", True]]
+    assert out["blob"] == [[bundle, "application/json"]]
+    assert out["bodyChildren"] == 0
     assert out["updates"] == 0 and out["setValueCalls"] == 0
     assert out["links"] == [["/en-US/app/licoryx_taxii/taxii2_sample?form.feed=demo_feed",
                              "Get sample"]]

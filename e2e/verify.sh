@@ -4,8 +4,10 @@
 #   | taxii2test feed=demo_feed
 #   | taxii2feeds
 #   search index=main sourcetype=taxii2:stix | stats count by stix_type   (polls up to ~3 min)
-#   GET licoryx_taxii_sample ("Get sample"): success, limit cap, refusals, and
-#       no checkpoint change / nothing indexed (feed disabled meanwhile)
+#   GET licoryx_taxii_sample ("Get sample"): success, limit cap, refusals, the
+#       formatted STIX bundle (format=both / bundle, TAXII 2.1 and 2.0),
+#       | taxii2fetch format=bundle, and no checkpoint change / nothing
+#       indexed (feed disabled meanwhile)
 # and greps splunkd.log / licoryx_taxii logs (current Splunk start) for errors.
 #
 # Environment: SPLUNK_MGMT (https://localhost:8089), SPLUNK_USER (admin),
@@ -247,6 +249,80 @@ if [ "${res%% *}" = "400" ] && printf '%s' "${res}" | grep -q "not both"; then
     ok "sample refuses feed= together with connection settings (400)"
 else
     bad "sample accepted feed= with url=: ${res:0:300}"
+fi
+
+# Formatted STIX bundle: the objects as received, in a STIX bundle (2.0 adds
+# spec_version), on the summary entry; format=bundle has no object entries.
+bundle_check() {  # stdin: "<status> <json>"; $1 = expected objects, $2 = spec version
+    python3 -c '
+import json, re, sys
+want, spec = int(sys.argv[1]), sys.argv[2]
+status, raw = sys.stdin.read().split(" ", 1)
+try:
+    entries = json.loads(raw).get("entry", [])
+except ValueError:
+    print("non-json HTTP " + status); sys.exit(1)
+s = [e["content"] for e in entries if e["content"].get("kind") == "summary"][0]
+rows = [e["content"] for e in entries if e["content"].get("kind") == "object"]
+b = json.loads(s["bundle"])
+problems = []
+if b.get("type") != "bundle" or not re.match(r"^bundle--[0-9a-f-]{36}$", b.get("id", "")):
+    problems.append("not a bundle")
+if len(b.get("objects", [])) != want or s.get("bundle_count") != str(want):
+    problems.append("objects=%d" % len(b.get("objects", [])))
+if (b.get("spec_version") == "2.0") != (spec == "2.0") or s.get("bundle_spec_version") != spec:
+    problems.append("spec_version=%s" % b.get("spec_version"))
+if "x_splunk_taxii2" in s["bundle"] or s["bundle"] != json.dumps(b, indent=2, ensure_ascii=False):
+    problems.append("enriched or not pretty-printed")
+if rows and [r["stix_id"] for r in rows] != [o["id"] for o in b["objects"]]:
+    problems.append("rows and bundle differ")
+print("; ".join(problems) or "ok rows=%d" % len(rows))
+sys.exit(1 if problems else 0)
+' "$1" "$2"
+}
+res=$(sample -d "feed=${FEED}" -d limit=3 -d format=both)
+if out=$(printf '%s' "${res}" | bundle_check 3 2.1); then
+    ok "sample format=both: STIX 2.1 bundle of the same 3 objects (${out})"
+else
+    bad "sample format=both: ${out} ${res:0:200}"
+fi
+res=$(sample --data-urlencode "url=${FEED_URL%taxii2/}taxii/" --data-urlencode "account=${CRED}" \
+    -d taxii_version=2.0 -d collection=Indicators -d limit=2 -d format=bundle)
+if out=$(printf '%s' "${res}" | bundle_check 2 2.0) && [ "${out}" = "ok rows=0" ]; then
+    ok "sample format=bundle over TAXII 2.0: STIX 2.0 bundle (spec_version), no object entries"
+else
+    bad "sample format=bundle over TAXII 2.0: ${out} ${res:0:200}"
+fi
+res=$(sample -d "feed=${FEED}" -d limit=4 -d format=bundle)
+if out=$(printf '%s' "${res}" | bundle_check 4 2.1) && [ "${out}" = "ok rows=0" ]; then
+    ok "sample format=bundle over TAXII 2.1: STIX 2.1 bundle of 4 objects, no object entries"
+else
+    bad "sample format=bundle over TAXII 2.1: ${out} ${res:0:200}"
+fi
+res=$(sample -d "feed=${FEED}" -d format=xml)
+if [ "${res%% *}" = "400" ] && printf '%s' "${res}" | grep -q "Invalid format 'xml'"; then
+    ok "sample refuses an invalid format (400)"
+else
+    bad "sample accepted format=xml: ${res:0:300}"
+fi
+res=$(search "| taxii2fetch feed=\"${FEED}\" limit=4 format=bundle" -1m)
+out=$(printf '%s' "${res}" | python3 -c '
+import json, sys
+doc = json.loads(sys.stdin.read())
+rows = doc.get("results", [])
+if len(rows) != 1:
+    print("results=%d %s" % (len(rows), doc.get("messages"))); sys.exit(1)
+r = rows[0]
+b = json.loads(r["_raw"])
+ok = (b["type"] == "bundle" and len(b["objects"]) == 4 and r.get("count") == "4"
+      and r.get("kind") == "bundle" and "x_splunk_taxii2" not in r["_raw"]
+      and r["_raw"] == json.dumps(b, indent=2, ensure_ascii=False))
+print("ok" if ok else "unexpected bundle row: %s" % {k: v for k, v in r.items() if k != "_raw"})
+sys.exit(0 if ok else 1)' 2>&1)
+if [ "${out}" = "ok" ]; then
+    ok "| taxii2fetch format=bundle: one result, _raw = pretty STIX bundle of 4 objects"
+else
+    bad "| taxii2fetch format=bundle: ${out:0:300}"
 fi
 
 sleep 10

@@ -7,8 +7,9 @@ Usage::
     | taxii2fetch url=<URL> [account=<credential>] [api_root=<root>]
                   collection=<id or title> [limit=10] [added_after=...] [types=...]
                   [taxii_version=auto|2.0|2.1]
+    ... [format=objects|bundle|both]
 
-Returns one row per STIX object (at most ``limit``, capped at 1000):
+With ``format=objects`` (the default) it returns one row per STIX object (at most ``limit``, capped at 1000):
 ``_raw`` is the object enriched exactly as the modular input would index it
 (``x_splunk_taxii2`` block with feed metadata and extracted observables),
 ``_time`` is the object's modified / created time, and the fields ``type``,
@@ -18,6 +19,19 @@ and the observable fields ``threat_ip``, ``threat_domain``, ``threat_url``,
 ``threat_file_hash``, ``threat_email``, ``threat_file_name``,
 ``threat_other`` (multivalue) and ``observables`` (one summary line such as
 ``ip: 1.2.3.4; domain: evil.example``) are added.
+
+``format=bundle`` returns ONE row instead: ``_raw`` is the formatted STIX
+bundle of the sampled objects (pretty-printed, objects exactly as the server
+sent them: no ``x_splunk_taxii2`` block, keys in the server's order;
+``spec_version`` "2.0" for TAXII 2.0), with the fields ``kind`` (``bundle``),
+``type`` (``bundle``), ``id`` (``bundle--<uuid4>``), ``count`` (objects in
+the bundle), ``total`` (objects sampled), ``bundle_truncated`` (``1`` when
+whole objects were left out to keep the bundle under about 4 MB),
+``bundle_chars``, ``spec_version``, ``feed``, ``collection_id``,
+``collection_title`` and ``taxii_version``.  ``format=both`` returns the
+object rows followed by the bundle row, all with the same fields (``kind``
+is ``object`` or ``bundle``), so one search (one TAXII request) can feed
+both views, e.g. the dashboard's post-process panels.
 
 Read only: nothing is indexed and the feed checkpoint is never read or
 modified.  With ``feed=`` and no (or an empty) ``types=`` the feed's own
@@ -31,6 +45,7 @@ import import_declare_test  # noqa: F401 - puts the vendored lib/ on sys.path
 
 import json
 import sys
+import time
 
 from splunklib.searchcommands import (Configuration, GeneratingCommand, Option, dispatch,
                                       validators)
@@ -60,6 +75,13 @@ OUTPUT_FIELDS = (
     tuple(field for _, field in OBSERVABLE_FIELDS) +
     ("observables", "feed", "collection_id", "collection_title", "taxii_version")
 )
+
+# Extra fields of format=bundle / format=both rows.
+BUNDLE_EXTRA_FIELDS = ("kind", "count", "total", "bundle_truncated", "bundle_chars",
+                       "spec_version")
+BUNDLE_FIELDS = (("_time", "_raw", "type", "id") + BUNDLE_EXTRA_FIELDS +
+                 ("feed", "collection_id", "collection_title", "taxii_version"))
+BOTH_FIELDS = OUTPUT_FIELDS + BUNDLE_EXTRA_FIELDS
 
 
 def _text(value):
@@ -96,6 +118,31 @@ def object_row(enriched):
     return dict((field, row[field]) for field in OUTPUT_FIELDS)
 
 
+def bundle_row(objects, meta, taxii_version, fields=BUNDLE_FIELDS, now=time.time):
+    """One row whose ``_raw`` is the formatted STIX bundle of ``objects`` (as
+    received, see :func:`taxii2_common.sample.build_bundle`), with ``fields``
+    (:data:`BUNDLE_FIELDS`, or :data:`BOTH_FIELDS` with the object fields
+    blank).  Returns ``(row, bundle_info)``."""
+    info = sample.build_bundle(objects, taxii_version)
+    values = {
+        "_time": now(),
+        "_raw": info["bundle"],
+        "type": "bundle",
+        "id": info["bundle_id"],
+        "kind": "bundle",
+        "count": info["bundle_count"],
+        "total": info["bundle_total"],
+        "bundle_truncated": info["bundle_truncated"],
+        "bundle_chars": info["bundle_chars"],
+        "spec_version": info["bundle_spec_version"],
+        "feed": meta.get("feed") or "",
+        "collection_id": meta.get("collection_id") or "",
+        "collection_title": meta.get("collection_title") or "",
+        "taxii_version": taxii_version or "",
+    }
+    return dict((field, values.get(field, "")) for field in fields), info
+
+
 @Configuration(distributed=False)
 class Taxii2FetchCommand(CommandSupport, GeneratingCommand):
     """Fetch a sample of STIX objects from a TAXII 2 collection (read only).
@@ -104,7 +151,7 @@ class Taxii2FetchCommand(CommandSupport, GeneratingCommand):
 
     | taxii2fetch (feed=<name> | url=<url> [account=<name>] [api_root=<root>]
       collection=<collection>) [limit=<int>] [added_after=<timestamp>] [types=<list>]
-      [taxii_version=auto|2.0|2.1]
+      [taxii_version=auto|2.0|2.1] [format=objects|bundle|both]
     """
 
     command_name = "taxii2fetch"
@@ -126,6 +173,11 @@ class Taxii2FetchCommand(CommandSupport, GeneratingCommand):
     taxii_version = Option(
         doc="**Syntax:** **taxii_version=***auto|2.0|2.1*",
         validate=validators.Set("auto", "2.0", "2.1"))
+    format = Option(
+        doc="**Syntax:** **format=***objects|bundle|both* **Description:** objects (default): "
+            "one row per object; bundle: one row whose _raw is the formatted STIX bundle of "
+            "the sampled objects (as received, not enriched); both: the object rows and the "
+            "bundle row.")  # checked in output_format() (clean error, not a crash)
 
     def effective_limit(self):
         limit = self.limit if self.limit is not None else DEFAULT_LIMIT
@@ -145,6 +197,13 @@ class Taxii2FetchCommand(CommandSupport, GeneratingCommand):
                              hint="Use an RFC 3339 timestamp such as 2024-01-01T00:00:00Z, "
                                   "or a number of days such as 7.")
 
+    def output_format(self):
+        """``objects`` (default), ``bundle`` or ``both``."""
+        try:
+            return sample.parse_format(self.format or "")
+        except ValueError as exc:
+            raise UsageError(str(exc).rstrip("."), hint="Example: format=bundle.")
+
     def requested_types(self):
         """STIX types from ``types=`` (lower-cased), or [] when not given."""
         try:
@@ -157,6 +216,7 @@ class Taxii2FetchCommand(CommandSupport, GeneratingCommand):
         from taxii2_common import config  # lazy: needs Splunk libraries
 
         limit = self.effective_limit()
+        fmt = self.output_format()
         added_after = self.normalised_added_after()
         types = self.requested_types()
         feed_name, feed = self.load_target(require_collection=True)
@@ -182,22 +242,42 @@ class Taxii2FetchCommand(CommandSupport, GeneratingCommand):
         })
 
         count = 0
+        originals = []  # objects as received, for the bundle
         pages = client.iter_object_pages(root, coll.get("id"), added_after=added_after,
                                          types=types or None, page_size=limit)
         try:
             for page in pages:
                 meta["taxii_version"] = client.version
                 for obj in iter_objects(page.objects):
-                    yield object_row(stix.enrich(obj, meta))
                     count += 1
+                    if fmt != "objects":
+                        originals.append(obj)
+                    if fmt != "bundle":
+                        row = object_row(stix.enrich(obj, meta))
+                        if fmt == "both":
+                            row = dict((field, row.get(field, "")) for field in BOTH_FIELDS)
+                            row["kind"] = "object"
+                        yield row
                     if count >= limit:
-                        return
+                        break
+                if count >= limit:
+                    break
         finally:
             pages.close()
             self.taxii_logger.info(
                 "command=taxii2fetch feed=%s api_root=%s collection=%s objects=%d limit=%d "
-                "added_after=%s types=%s", feed_name or "", redact_url(root), coll.get("id"),
-                count, limit, added_after or "", ",".join(types))
+                "added_after=%s types=%s format=%s", feed_name or "", redact_url(root),
+                coll.get("id"), count, limit, added_after or "", ",".join(types), fmt)
+        if fmt != "objects":
+            row, info = bundle_row(originals, meta, client.version,
+                                   fields=BUNDLE_FIELDS if fmt == "bundle" else BOTH_FIELDS)
+            if info["bundle_truncated"] == "1":
+                self.write_warning(
+                    "The STIX bundle holds {0} of {1} objects: only whole objects are "
+                    "included, up to about {2} MB. Lower limit= to see them all.".format(
+                        info["bundle_count"], info["bundle_total"],
+                        sample.MAX_BUNDLE_CHARS // (1024 * 1024)))
+            yield row
 
     def generate(self):
         return self.guarded(self._rows())

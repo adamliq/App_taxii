@@ -9,7 +9,7 @@ it to Splunk Web)::
         ?output_mode=json&count=0&feed=<saved feed>&limit=10
     GET ...licoryx_taxii_sample?output_mode=json&count=0&url=...&account=...
         &taxii_version=...&use_proxy=...&api_root=...&collection=...
-        &limit=10&types=indicator,malware&added_after=7
+        &limit=10&types=indicator,malware&added_after=7[&format=both]
 
 The first entry (``kind=summary``) describes the request (count, more,
 TAXII version, date added range, elapsed ms); every other entry
@@ -17,7 +17,15 @@ TAXII version, date added range, elapsed ms); every other entry
 observables and the raw JSON).  Every value is bounded: the raw JSON is cut
 after 20 KB, the pattern after 2,000 characters and every other field after
 at most 1,000; the response stops adding objects once it holds about 4 MB
-of values (the summary then says ``truncated=1``).  See
+of values (the summary then says ``truncated=1``).
+
+``format=bundle`` or ``format=both`` (default ``objects``) also returns the
+sampled objects as formatted STIX: the summary entry gets ``bundle`` (a
+pretty-printed STIX bundle of the objects exactly as the server sent them,
+whole objects only, at most about 4 MB), ``bundle_id``, ``bundle_count``,
+``bundle_total``, ``bundle_truncated``, ``bundle_chars`` and
+``bundle_spec_version``; with ``format=bundle`` there are no object entries.
+Existing clients (no ``format``) get the same response as before.  See
 :mod:`taxii2_common.sample`.
 
 Like the form's lookups the handler checks that the caller holds
@@ -76,9 +84,10 @@ class Taxii2SampleHandler(admin.MConfigHandler):
         summary = result["summary"]
         logger.info(
             "action=sample feed=%s url=%s status=ok api_root=%s collection=%s objects=%s "
-            "more=%s taxii_version=%s elapsed_ms=%s", feed, url, summary["api_root"],
-            summary["collection_id"], summary["count"], summary["more"],
-            summary["taxii_version"], summary["elapsed_ms"])
+            "more=%s taxii_version=%s format=%s bundle_count=%s elapsed_ms=%s", feed, url,
+            summary["api_root"], summary["collection_id"], summary["count"], summary["more"],
+            summary["taxii_version"], summary["format"], summary.get("bundle_count", ""),
+            summary["elapsed_ms"])
         fill(confInfo, result)
 
 

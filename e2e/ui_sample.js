@@ -9,17 +9,25 @@
  *
  * (a) Inputs > Create New Input: credential + URL, API root and collection
  *     from the live dropdowns, "Get sample", waits for the rows, expands one
- *     object's raw JSON  -> docs/screenshots/11_form_get_sample.png
+ *     object's raw JSON  -> docs/screenshots/11_form_get_sample.png; then
+ *     switches to the STIX view with the keyboard (Table tab, ArrowRight),
+ *     checks the formatted bundle (same 5 objects, not enriched), Copy (the
+ *     clipboard holds the bundle) and Download .json (file name and content)
+ *     -> docs/screenshots/14_form_stix_view.png
  * (d) same unsaved form, collection "Restricted" (can_read=false): "Get
  *     sample" must show a friendly error with the hint, and no rows
  *     -> docs/screenshots/13_sample_error.png.  The form is cancelled (no
  *     feed is created).
+ * (e) create form over TAXII 2.0 (the mock's /taxii/): the STIX view holds a
+ *     STIX 2.0 bundle (spec_version "2.0") of the 5 objects; cancelled.
  * (b) Edit demo_feed: "Get sample" with the stored values, then Update; the
  *     stanza read over REST must have no sample_preview field.
  * (c) Inputs table "Get sample" link -> "TAXII 2 Feed Sample" dashboard,
  *     confirms the risky-command prompt ("Run Query Anyway"), checks the
  *     panels (objects returned, sample table, raw events)
- *     -> docs/screenshots/12_feed_sample_page.png
+ *     -> docs/screenshots/12_feed_sample_page.png, and the "Formatted STIX
+ *     bundle" panel (one event, a bundle of the same 10 objects)
+ *     -> docs/screenshots/15_dashboard_stix_bundle.png
  *
  * Browser console errors and uncaught page errors are collected; any that
  * come from the add-on (sample_preview, sample_link_cell, feed_form_hook,
@@ -87,6 +95,51 @@ async function expandFirstJson(page, scope) {
   return { toggle, pre };
 }
 
+/** STIX view of the form control: keyboard switch, bundle, Copy, Download. */
+async function checkStixView(page, scope, expected, fileName) {
+  const box = sampleBox(scope);
+  const tableTab = box.locator('[data-test="taxii2-sample-view-table"]');
+  const stixTab = box.locator('[data-test="taxii2-sample-view-stix"]');
+  await tableTab.focus();
+  await page.keyboard.press('ArrowRight');
+  if ((await stixTab.getAttribute('aria-selected')) !== 'true') throw new Error('ArrowRight did not select STIX');
+  if (!(await stixTab.evaluate((el) => el === document.activeElement))) throw new Error('STIX tab not focused');
+  if (await box.locator('[data-test="taxii2-sample-results"]').isVisible()) throw new Error('table still visible');
+  const pre = box.locator('[data-test="taxii2-sample-bundle"]');
+  await pre.waitFor({ state: 'visible', timeout: 5000 });
+  const text = await pre.textContent();
+  const bundle = JSON.parse(text);
+  if (bundle.type !== 'bundle' || !/^bundle--[0-9a-f-]{36}$/.test(bundle.id)) throw new Error('not a STIX bundle');
+  if (!Array.isArray(bundle.objects) || bundle.objects.length !== expected) {
+    throw new Error('bundle holds ' + (bundle.objects || []).length + ' objects, expected ' + expected);
+  }
+  if (/x_splunk_taxii2/.test(text)) throw new Error('bundle is enriched');
+  if (text !== JSON.stringify(bundle, null, 2)) throw new Error('bundle is not pretty-printed with indent 2');
+  const spans = await pre.locator('span').count();
+  if (spans < expected * 5) throw new Error('bundle is not highlighted (' + spans + ' spans)');
+  log('  STIX view: bundle ' + bundle.id + ' with ' + bundle.objects.length + ' objects, ' + spans + ' highlighted tokens');
+
+  await box.locator('[data-test="taxii2-sample-copy"]').click();
+  const copyStatus = box.locator('[data-test="taxii2-sample-copy-status"]');
+  await page.waitForFunction((el) => el.textContent.length > 0, await copyStatus.elementHandle(), { timeout: 5000 });
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  if (copied !== text) throw new Error('clipboard does not hold the bundle: ' + (await copyStatus.textContent()));
+  log('  Copy -> "' + (await copyStatus.textContent()) + '"');
+
+  const [download] = await Promise.all([
+    page.waitForEvent('download', { timeout: 10000 }),
+    box.locator('[data-test="taxii2-sample-download"]').click(),
+  ]);
+  if (download.suggestedFilename() !== fileName) throw new Error('download name ' + download.suggestedFilename());
+  const stream = await download.createReadStream();
+  const chunks = [];
+  for await (const chunk of stream) chunks.push(chunk);
+  if (Buffer.concat(chunks).toString('utf8') !== text) throw new Error('downloaded file differs from the bundle');
+  log('  Download .json -> ' + download.suggestedFilename());
+  await box.scrollIntoViewIfNeeded();
+  await pre.evaluate((el) => { el.scrollTop = 0; });
+}
+
 /** Steps (a) and (d): sample with the unsaved values of a new feed form. */
 async function createFormSample(page) {
   log('(a) create form: Get sample with unsaved values');
@@ -123,6 +176,21 @@ async function createFormSample(page) {
   await expandFirstJson(page, scope);
   await sampleBox(scope).scrollIntoViewIfNeeded();
   await shot(page, '11_form_get_sample.png');
+  await checkStixView(page, scope, 5, 'sample_probe_sample_stix.json');
+  // The STIX view must scroll inside its own box, never widen the form.
+  const overflow = await sampleBox(scope).evaluate((el) => {
+    let worst = 0;
+    for (let n = el.parentElement; n && n !== document.body; n = n.parentElement) {
+      if (n.scrollWidth > n.clientWidth + 1 && getComputedStyle(n).overflowX !== 'visible') {
+        worst = Math.max(worst, n.scrollWidth - n.clientWidth);
+        n.scrollLeft = 0;
+      }
+    }
+    return worst;
+  });
+  if (overflow > 0) throw new Error('STIX view widens the form by ' + overflow + 'px');
+  await shot(page, '14_form_stix_view.png');
+  await sampleBox(scope).locator('[data-test="taxii2-sample-view-table"]').click();
 
   log('(d) create form: Get sample for the unreadable collection');
   await clearField(page, scope, 'collection');
@@ -143,6 +211,46 @@ async function createFormSample(page) {
   const names = ((await list.json()).entry || []).map((e) => e.name);
   if (names.includes('sample_probe')) throw new Error('cancelled form created feed sample_probe');
   log('  form cancelled; feeds: ' + names.join(', '));
+}
+
+/** Step (e): TAXII 2.0 in the create form -> the bundle has spec_version 2.0. */
+async function createForm20Sample(page) {
+  const url20 = FEED_URL.replace(/taxii2\/?$/, 'taxii/');
+  log('(e) create form: Get sample over TAXII 2.0 (' + url20 + ')');
+  await openUccPage(page, 'inputs', 'Create New Input');
+  await page.getByRole('button', { name: /Create New Input/i }).first().click();
+  const menuItem = page.locator('[role="menuitem"]:visible, [data-test="item"]:visible').filter({ hasText: /TAXII/i });
+  if (await menuItem.count()) await menuItem.first().click();
+  const scope = await formScope(page);
+  await group(scope, 'name').waitFor({ timeout: T_LONG });
+  await fillField(scope, 'name', 'sample_probe20');
+  await selectField(page, scope, 'account', CRED);
+  await fillField(scope, 'url', url20);
+  await group(scope, 'url').locator('input').first().press('Tab');
+  await page.waitForTimeout(1500); // let the credential popover close first
+  await selectField(page, scope, 'taxii_version', /TAXII 2\.0/);
+  await page.waitForTimeout(1500);
+  const root = await selectField(page, scope, 'api_root', /api1|Mock API Root 1/i, 120000);
+  log('  API root: ' + root.replace(/\s+/g, ' '));
+  await page.waitForTimeout(1500);
+  const opts = await openSelect(page, scope, 'collection', 120000);
+  log('  collection: ' + (await chooseOption(page, opts, /Indicators/)).replace(/\s+/g, ' '));
+  const res = await clickGetSample(page, scope, 5);
+  log('  sample -> "' + res.text + '" (' + res.rows + ' rows)');
+  if (res.isError || res.rows !== 5 || !/TAXII 2\.0/.test(res.text)) throw new Error('TAXII 2.0 sample failed: ' + res.text);
+  const box = sampleBox(scope);
+  await box.locator('[data-test="taxii2-sample-view-stix"]').click();
+  const text = await box.locator('[data-test="taxii2-sample-bundle"]').textContent();
+  const bundle = JSON.parse(text);
+  const keys = Object.keys(bundle).join(',');
+  if (bundle.type !== 'bundle' || bundle.spec_version !== '2.0' || keys !== 'type,id,spec_version,objects' ||
+      bundle.objects.length !== 5 || /x_splunk_taxii2/.test(text)) {
+    throw new Error('TAXII 2.0 bundle: keys=' + keys + ' spec_version=' + bundle.spec_version +
+      ' objects=' + (bundle.objects || []).length);
+  }
+  log('  STIX view: STIX 2.0 bundle ' + bundle.id + ' (spec_version 2.0) with 5 objects');
+  await scope.getByRole('button', { name: /^Cancel$/i }).first().click();
+  await page.waitForTimeout(1000);
 }
 
 /** Step (b): sample in the edit form, then Update; the field is never stored. */
@@ -205,11 +313,54 @@ async function samplePage(page) {
   if (!/indicator/.test(types)) throw new Error('object types panel: ' + types);
   await page.evaluate(() => window.scrollTo(0, 0));
   await shot(page, '12_feed_sample_page.png');
+
+  // The same search (format=both) also gives the formatted STIX bundle.
+  const panel = page.locator('.dashboard-panel:has-text("Formatted STIX bundle")').first();
+  await panel.scrollIntoViewIfNeeded();
+  const bundleEvents = await panel.locator('.shared-eventsviewer-list-body-row').count();
+  const bundleText = await panel.locator('.shared-eventsviewer-list-body-row').first().innerText();
+  const ids = bundleText.match(/indicator--|malware--/g) || [];
+  log('  STIX bundle panel: ' + bundleEvents + ' event, ' + ids.length + ' object ids');
+  const title = await panel.locator('.panel-head, h2').first().innerText().catch(() => '');
+  log('  STIX bundle panel title: ' + title.trim());
+  if (bundleEvents !== 1 || !/bundle--[0-9a-f-]{36}/.test(bundleText) || ids.length < 10 || !/10 objects/.test(title)) {
+    throw new Error('STIX bundle panel did not render the bundle');
+  }
+  if (/x_splunk_taxii2/.test(bundleText)) throw new Error('STIX bundle panel shows enriched objects');
+  if (/\$result\./.test(title)) throw new Error('STIX bundle panel title has unresolved tokens: ' + title);
+  await panel.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+  await shot(page, '15_dashboard_stix_bundle.png');
+
+  // A failing search (bad added_after: taxii2fetch errors, 0 rows) must not
+  // leave raw $result.*$ tokens or the previous run's note in the title.
+  await page.goto(WEB + '/en-US/app/' + APP + '/taxii2_sample?form.feed=' + encodeURIComponent(FEED) +
+    '&form.limit=10&form.added_after=garbage', { waitUntil: 'domcontentloaded' });
+  await dismissNoise(page);
+  await page.getByText('Formatted STIX bundle', { exact: false }).first().waitFor({ timeout: T_LONG });
+  await page.waitForTimeout(4000);
+  if (!ARGS.includes('--no-run-risky')) {
+    const confirm = page.locator('.risky-command-dialog.in a.modal-btn-confirm:visible');
+    for (let i = 0; i < 10 && (await confirm.count()); i++) {
+      await confirm.last().click({ timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(1500);
+    }
+    await runRiskyPanels(page);
+  }
+  await waitDashboardIdle(page);
+  const errPanel = page.locator('.dashboard-panel:has-text("Formatted STIX bundle")').first();
+  const errTitle = ((await errPanel.locator('.panel-head, h2').first().innerText().catch(() => '')) || '').trim();
+  log('  STIX bundle panel title on a failed search: ' + errTitle);
+  if (/\$result\./.test(errTitle) || !/no bundle/.test(errTitle)) {
+    throw new Error('STIX bundle panel title on a failed search: ' + errTitle);
+  }
 }
 
 async function main() {
   const browser = await chromium.launch({ headless: !HEADED });
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, acceptDownloads: true,
+  });
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: WEB });
   context.setDefaultTimeout(T_LONG);
   const page = await context.newPage();
   const consoleErrors = [];
@@ -221,6 +372,7 @@ async function main() {
   try {
     await login(page);
     step = 'create_form'; await createFormSample(page);
+    step = 'create_form_20'; await createForm20Sample(page);
     step = 'edit_form'; await editFormSample(page);
     step = 'sample_page'; await samplePage(page);
     step = 'console';

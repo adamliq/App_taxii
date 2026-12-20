@@ -573,6 +573,24 @@ request (one page, `limit` objects).
   `more=1` and `count` to the rows returned. Errors: `ValueError` → 400 text,
   `TaxiiError` → 400 `Could not get a sample: <message> (HTTP n). <hint>`,
   other → 500 with class name only. Log: `licoryx_taxii_rest.log action=sample`.
+* **Formatted STIX** (`format`, `sample.FORMATS` = `objects` (default) |
+  `bundle` | `both`; `sample.parse_format`, invalid → 400).
+  `sample.build_bundle(objects, taxii_version)` builds the STIX bundle of the
+  objects of the page as received (after the one-level bundle expansion, never
+  enriched, key order as parsed = the server's): `{"type": "bundle", "id":
+  "bundle--<uuid4>", "objects": [...]}`, plus `"spec_version": "2.0"` after
+  `id` when the client negotiated TAXII 2.0 (unknown version → 2.1 form), text
+  `json.dumps(indent=2, ensure_ascii=False)`. Bound `MAX_BUNDLE_CHARS` (= 4 MB,
+  like `MAX_SAMPLE_CHARS`): objects are never cut; the exact size of each object
+  inside the bundle (its indented text + 4 spaces per line + separator) is
+  added up and only the leading whole objects that fit are kept
+  (`bundle_truncated=1`, `bundle_count` < `bundle_total`). The fields `bundle`,
+  `bundle_id`, `bundle_count`, `bundle_total`, `bundle_truncated`,
+  `bundle_chars`, `bundle_spec_version` go on the **summary** entry, and only
+  when asked for, so existing clients get exactly the old response and no
+  client pays for the bundle without wanting it; `format=bundle` skips the
+  object rows (`count` = `bundle_count`, `truncated` = `bundle_truncated`).
+  `format=both` costs one TAXII request, like a plain sample.
 
 ### Form control `sample_preview` (UCC `type: custom`)
 
@@ -599,6 +617,22 @@ request (one page, `limit` objects).
   `splunkweb_csrf_token_<port>` cookie when present (GET needs none). Plain
   DOM: values only via `textContent`; no `innerHTML`, eval or external URLs
   (tested).
+* **Table | STIX** view switch next to *Get sample*: an ARIA `tablist` of two
+  `button` tabs (`aria-selected`, roving `tabindex`, click / Enter / Space,
+  Left / Right / Home / End) controlling two `tabpanel`s. The control asks for
+  `format=both`: the bundle comes in the same request as the table, so both
+  views show the same objects and the TAXII server is contacted once (a lazy
+  second request on the first switch would contact it again and could return
+  other objects; the extra response size is bounded and usually small). The
+  STIX panel: a scrollable, focusable monospace `<pre>` (max-height 420 px)
+  with highlighting built from text nodes and `<span>`s with `textContent`
+  (keys bold in the inherited colour; strings / numbers / literals in mid-tone
+  green / orange / purple that read on light and dark themes; bundles over
+  400,000 characters are shown as plain text), **Copy**
+  (`navigator.clipboard.writeText`; fallback: the text is selected and the user
+  is told to press Ctrl+C), **Download .json** (`Blob` + object URL,
+  `<feed name or collection>_sample_stix.json`, unsafe characters replaced by
+  `_`) and a note when `bundle_truncated=1`.
 
 ### Inputs table link (UCC `customCell`)
 
@@ -616,9 +650,22 @@ name>`.
 Inputs feed (`| taxii2feeds`), limit 10/25/50/100, types and added_after text
 (empty text inputs give `types=""`, which `taxii2fetch` treats as "not
 given"). One base search `| taxii2fetch feed=$feed|s$ limit=$limit$
-types=$types|s$ added_after=$added_after|s$` with post-process panels (count,
-types, collection, table type/name/modified/observables/pattern/id, raw
-events), so one outbound request per submit. `taxii2fetch` accepts
+types=$types|s$ added_after=$added_after|s$ format=both` with post-process
+panels (count, types, collection, table type/name/modified/observables/pattern/id,
+raw events: `| where kind="object"`; *Formatted STIX bundle*: `| where
+kind="bundle"`), so one outbound request per submit, and the bundle holds the
+same objects as the other panels. The bundle panel is an event viewer in
+`raw` mode (the exact pretty text in the server's key order; Splunk's "Show
+syntax highlighted" offers its collapsible JSON view, which sorts keys), no
+pager; its title shows `STIX <version>, <n> objects` (and the size-limit note)
+from the search's `<done>` result. A `<progress>` handler resets it to
+"waiting for the sample" for each new search, and a first `<done>` condition
+on `'job.resultCount'==0` shows "no bundle (see the search error)" when the
+search fails (TAXII error, bad `added_after`), so the title never shows raw
+`$result.*$` tokens or the previous run's note. Splunk's event viewer pages post-process
+results by the base search's event count (objects + 1 bundle row), which
+would show an empty extra page, so the *Raw objects* panel shows all sampled
+objects (at most 100) on one page without a pager. `taxii2fetch` accepts
 `added_after` in days and emits an `observables` summary field
 (`sample.observables_text`).
 
@@ -634,7 +681,7 @@ All generating commands (`@Configuration(type="reporting")` not needed —
 | `taxii2test` | `feed=<name>` **or** `url=… [account=…] [api_root=…] [collection=…] [taxii_version=auto] [use_proxy=f]`; `sample=1` | diagnostics rows |
 | `taxii2discover` | `feed=` or `url=` + `account=`, `taxii_version=` | one row per API root: url, title, description, versions, max_content_length, is_default |
 | `taxii2collections` | `feed=` or `url=` + `account=` + `api_root=` | one row per collection: id, title, description, can_read, can_write, media_types |
-| `taxii2fetch` | `feed=` or (`url`,`account`,`collection`,`api_root`); `limit=10` (max 1000); `added_after=` (RFC 3339 or days); `types=` (empty = feed's types) | one row per STIX object, `_raw` = JSON, plus `type`, `id`, `name`, `created`, `modified`, `pattern`, observables (`threat_*` and an `observables` summary). Does NOT touch checkpoints or index anything. |
+| `taxii2fetch` | `feed=` or (`url`,`account`,`collection`,`api_root`); `limit=10` (max 1000); `added_after=` (RFC 3339 or days); `types=` (empty = feed's types); `format=objects\|bundle\|both` | one row per STIX object, `_raw` = JSON, plus `type`, `id`, `name`, `created`, `modified`, `pattern`, observables (`threat_*` and an `observables` summary). `format=bundle`: ONE row, `_raw` = `sample.build_bundle` of the objects as received (pretty STIX bundle, not enriched), fields `kind=bundle`, `type=bundle`, `id`, `count`, `total`, `bundle_truncated` (+ a search warning), `bundle_chars`, `spec_version`, `feed`, `collection_*`, `taxii_version` (`BUNDLE_FIELDS`). `format=both`: object rows then the bundle row, every row with the same fields (`BOTH_FIELDS`, `kind=object`/`bundle`): the protocol-v2 record writer takes the field names from the first record of a chunk. An invalid `format` is a clean usage error. Does NOT touch checkpoints or index anything. |
 | `taxii2reset` | `feed=<name>` required, `added_after=` optional | deletes (or sets) the checkpoint; returns the old + new state. |
 
 `taxii2test`, `taxii2discover`, `taxii2collections`, `taxii2fetch` and

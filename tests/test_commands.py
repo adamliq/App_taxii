@@ -8,9 +8,11 @@ one with ``allow_http=True`` so that clients talk to the MockTaxiiServer.
 ``generate()`` is then iterated directly.
 """
 
+import collections
 import importlib
 import json
 import logging
+import re
 import sys
 import types
 
@@ -188,7 +190,7 @@ EXPECTED_OPTIONS = {
     "taxii2discover": {"feed", "url", "account", "taxii_version"},
     "taxii2collections": {"feed", "url", "account", "api_root", "taxii_version"},
     "taxii2fetch": {"feed", "url", "account", "api_root", "collection", "limit",
-                    "added_after", "types", "taxii_version"},
+                    "added_after", "types", "taxii_version", "format"},
     "taxii2reset": {"feed", "added_after"},
 }
 
@@ -484,6 +486,85 @@ def test_taxii2fetch_limit_cap_and_ad_hoc(env21):
     indicator = [r for r in rows if r["type"] == "indicator"][0]
     observable_fields = [k for k in indicator if k.startswith("threat_")]
     assert any(indicator[k] for k in observable_fields)
+
+
+UUID4_BUNDLE_RE = re.compile(
+    r"^bundle--[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+
+
+@pytest.mark.parametrize("env_name", ["env21", "env20"])
+def test_taxii2fetch_format_bundle(request, env_name):
+    env = request.getfixturevalue(env_name)
+    before = json.dumps(env.store.docs, sort_keys=True)
+    rows = run(make_command("taxii2fetch", feed="alpha", limit=15, format="bundle"))
+    assert len(rows) == 1  # ONE result
+    row = rows[0]
+    assert list(row) == list(module_fields("BUNDLE_FIELDS"))
+    text = row["_raw"]
+    bundle = json.loads(text, object_pairs_hook=collections.OrderedDict)
+    assert text == json.dumps(bundle, indent=2, ensure_ascii=False)
+    assert bundle["type"] == "bundle" and UUID4_BUNDLE_RE.match(bundle["id"])
+    assert row["id"] == bundle["id"] and row["type"] == "bundle" and row["kind"] == "bundle"
+    if env.srv.version == "2.0":
+        assert list(bundle)[:3] == ["type", "id", "spec_version"]
+        assert bundle["spec_version"] == "2.0" and row["spec_version"] == "2.0"
+    else:
+        assert list(bundle) == ["type", "id", "objects"] and row["spec_version"] == "2.1"
+    # The objects exactly as the server sent them (two pages), not enriched.
+    assert bundle["objects"] == env.srv.objects[:15]
+    assert [list(o) for o in bundle["objects"]] == [list(o) for o in env.srv.objects[:15]]
+    assert "x_splunk_taxii2" not in text
+    assert row["count"] == row["total"] == "15" and row["bundle_truncated"] == "0"
+    assert row["taxii_version"] == env.srv.version
+    assert row["collection_id"] == INDICATORS_ID and row["feed"] == "alpha"
+    assert isinstance(row["_time"], float)
+    assert json.dumps(env.store.docs, sort_keys=True) == before
+    assert SECRET not in json.dumps(rows)
+
+
+def module_fields(name):
+    return getattr(sys.modules["taxii2fetch"], name)
+
+
+def test_taxii2fetch_format_both_and_empty(env21):
+    rows = run(make_command("taxii2fetch", feed="alpha", limit=4, format="both"))
+    assert_consistent(rows)  # same keys on every row (one record schema)
+    assert [r["kind"] for r in rows] == ["object"] * 4 + ["bundle"]
+    assert list(rows[0]) == list(module_fields("BOTH_FIELDS"))
+    objects = [json.loads(r["_raw"]) for r in rows[:4]]
+    bundle = json.loads(rows[-1]["_raw"])
+    assert [o["id"] for o in objects] == [o["id"] for o in bundle["objects"]]
+    assert all("x_splunk_taxii2" in o for o in objects)  # rows stay enriched
+    assert bundle["objects"] == env21.srv.objects[:4]
+    assert rows[-1]["name"] == "" and rows[-1]["count"] == "4"
+    reqs = [r for r in env21.srv.requests if r["path"].endswith("/objects/")]
+    assert len(reqs) == 1
+    # Nothing matches: still ONE bundle result, with no objects.
+    rows = run(make_command("taxii2fetch", feed="alpha", format="bundle",
+                            added_after="2099-01-01T00:00:00Z"))
+    assert len(rows) == 1 and json.loads(rows[0]["_raw"])["objects"] == []
+    assert rows[0]["count"] == "0"
+    # Default unchanged.
+    rows = run(make_command("taxii2fetch", feed="alpha", limit=2))
+    assert "kind" not in rows[0] and len(rows) == 2
+    requests = len(env21.srv.requests)
+    with pytest.raises(Exit) as info:
+        run(make_command("taxii2fetch", feed="alpha", format="xml"))
+    assert "Invalid format" in info.value.message and "format=bundle" in info.value.message
+    assert len(env21.srv.requests) == requests
+
+
+def test_taxii2fetch_bundle_bound_warns(env21, monkeypatch):
+    from taxii2_common import sample
+    monkeypatch.setattr(sample, "MAX_BUNDLE_CHARS", 1500)
+    cmd = make_command("taxii2fetch", feed="alpha", limit=10, format="bundle")
+    rows = run(cmd)
+    row = rows[0]
+    assert len(row["_raw"]) <= 1500 and row["bundle_truncated"] == "1"
+    count = int(row["count"])
+    assert 0 < count < 10 and row["total"] == "10"
+    assert json.loads(row["_raw"])["objects"] == env21.srv.objects[:count]
+    assert cmd.warnings.messages
 
 
 def test_taxii2fetch_errors(env21):
