@@ -263,16 +263,28 @@ Look at what a feed delivers without indexing it or touching its checkpoint
   (including *STIX object types*) and shows a status line (objects returned,
   whether the server has more, TAXII version, collection, date-added range,
   time) and a table of type, name, modified time and observables; click
-  **JSON** on a row for the raw object (cut after 20 KB). Errors show the TAXII
-  error and hint. The control is never saved.
+  **JSON** on a row for the raw object (cut after 20 KB). Switch the view from
+  **Table** to **STIX** (next to *Get sample*; also with the arrow keys) to see
+  the same objects as formatted STIX: one pretty-printed STIX bundle
+  (`bundle--<uuid>`; `spec_version` 2.0 for TAXII 2.0) of the objects exactly as
+  the server sent them (not enriched, keys in the server's order), with light
+  JSON highlighting, **Copy** and **Download .json**
+  (`<feed or collection>_sample_stix.json`). The bundle comes with the same
+  request as the table, so both views always show the same objects. Only whole
+  objects are put in the bundle, up to about 4 MB; if some do not fit, a note
+  says how many are included. Errors show the TAXII error and hint. The control
+  is never saved.
 * **From the Inputs table**: the **Get sample** link in a feed's *Sample*
   column opens the **TAXII 2 Feed Sample** dashboard with that feed selected.
 * **TAXII 2 Feed Sample** dashboard (app menu, after *Inputs*): choose the
   feed, number of objects (10/25/50/100), optional STIX types (blank = the
   feed's types) and *Added after* (RFC 3339 or days, blank = any). It runs one
-  `| taxii2fetch` (risky command: confirm **Run Query Anyway**) and shows the
-  count, types, collection, a table with observables and the raw events as the
-  input would index them.
+  `| taxii2fetch ... format=both` (risky command: confirm **Run Query Anyway**)
+  and shows the count, types, collection, a table with observables, the raw
+  events as the input would index them and, in **Formatted STIX bundle**, the
+  same objects as one pretty-printed STIX bundle exactly as the server sent them
+  (*Show syntax highlighted* switches to Splunk's JSON view). One search, one
+  TAXII request, for every panel.
 
 All three require `list_storage_passwords` (admin / sc_admin) and make a single
 request for one page of objects.
@@ -283,6 +295,13 @@ click **Get sample**. Here 5 objects were requested; the first object's
 **JSON** is expanded:
 
 ![Get sample in the feed form](docs/screenshots/11_form_get_sample.png)
+
+The **STIX** view of the same sample: the formatted bundle, with **Copy** and
+**Download .json**. The objects are shown exactly as the server sent them (no
+`x_splunk_taxii2` block); over TAXII 2.0 the bundle also has
+`"spec_version": "2.0"`:
+
+![Get sample as formatted STIX](docs/screenshots/14_form_stix_view.png)
 
 If the credential cannot read the collection (here the mock server's
 *Restricted* collection, `can_read=false`), the form shows the TAXII error and
@@ -301,6 +320,17 @@ the object types, the collection, one row per object with its observables, and
 the raw events as the input would index them:
 
 ![TAXII 2 Feed Sample dashboard](docs/screenshots/12_feed_sample_page.png)
+
+Further down, the *Formatted STIX bundle* panel shows the sample as one STIX
+bundle:
+
+![Formatted STIX bundle on the TAXII 2 Feed Sample dashboard](docs/screenshots/15_dashboard_stix_bundle.png)
+
+In a search, `| taxii2fetch feed=my_feed limit=10 format=bundle` returns one
+result whose `_raw` is that bundle (fields `count`, `total`,
+`bundle_truncated`, `spec_version`, `taxii_version`, `collection_id`, ...);
+`format=both` returns the object rows followed by the bundle row (field
+`kind=object` / `kind=bundle`).
 
 For a full step-by-step check (DNS, TLS, authentication, sample objects), run:
 
@@ -433,8 +463,10 @@ is indexed and the checkpoint is neither read nor written. Either a saved feed
 `use_proxy`, `api_root`, `collection`) — as with the lookups, a stored
 credential is only sent to its own server. Optional: `limit` (default 10, max
 100), `types` (comma-separated; default: the saved feed's object types),
-`added_after` (RFC 3339, or a number of days such as `7`). Pass `count=0` so
-splunkd returns every entry.
+`added_after` (RFC 3339, or a number of days such as `7`), `format`
+(`objects` = default, unchanged response; `both` = also the formatted STIX
+bundle on the summary entry; `bundle` = only the summary entry with the
+bundle). Pass `count=0` so splunkd returns every entry.
 
 ```bash
 curl -s -G -H "$AUTH" "$APP/licoryx_taxii_sample" -d output_mode=json -d count=0 \
@@ -453,6 +485,16 @@ curl -s -G -H "$AUTH" "$APP/licoryx_taxii_sample" -d output_mode=json -d count=0
 #   raw_truncated (1/0), raw_chars. Every value is bounded: pattern 2,000
 #   characters, ids/types/timestamps 300, observable lists 1,000, other fields
 #   1,000 (a cut value ends in "...").
+curl -s -G -H "$AUTH" "$APP/licoryx_taxii_sample" -d output_mode=json -d count=0 \
+  -d feed=vendor_x_indicators -d limit=10 -d format=bundle
+# with format=both or format=bundle, entry "000000" also has: bundle (the STIX
+#   bundle of the sampled objects as received, pretty-printed with indent 2:
+#   {"type": "bundle", "id": "bundle--<uuid4>", ["spec_version": "2.0" for
+#   TAXII 2.0,] "objects": [...]}), bundle_id, bundle_count, bundle_total,
+#   bundle_truncated (1 when whole objects were left out to keep the bundle
+#   under about 4 MB; objects are never cut), bundle_chars, bundle_spec_version,
+#   format. With format=bundle there are no object entries and count is
+#   bundle_count.
 ```
 
 `id` and `name` are reserved in splunkd REST entries, hence `stix_id` /

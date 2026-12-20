@@ -1285,6 +1285,12 @@
                             "schema": {
                                 "type": "string"
                             }
+                        },
+                        "format": {
+                            "required": false,
+                            "schema": {
+                                "type": "string"
+                            }
                         }
                     }
                 },
@@ -1476,6 +1482,51 @@
                             }
                         },
                         "raw_chars": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "format": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "bundle": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "bundle_id": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "bundle_count": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "bundle_total": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "bundle_truncated": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "bundle_chars": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "bundle_spec_version": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "truncated": {
                             "schema": {
                                 "type": "string"
                             }

@@ -10,8 +10,16 @@ feed's data.  It is used by:
   (``appserver/static/js/build/custom/sample_preview.js``) with the form's
   current values, or with ``feed=<name>`` for a saved feed;
 * ``| taxii2fetch`` (``bin/taxii2fetch.py``) shares the parameter parsing
-  (:func:`parse_added_after`, :func:`parse_types`) and :func:`iter_objects`;
-  the "TAXII 2 Feed Sample" dashboard (``taxii2_sample.xml``) runs it.
+  (:func:`parse_added_after`, :func:`parse_types`, :func:`parse_format`),
+  :func:`iter_objects` and :func:`build_bundle`; the "TAXII 2 Feed Sample"
+  dashboard (``taxii2_sample.xml``) runs it.
+
+Both can also return the sampled objects as formatted STIX
+(:func:`build_bundle`): one pretty-printed STIX bundle of the objects exactly
+as the server sent them (no enrichment, keys in the server's order), with
+``spec_version`` "2.0" for TAXII 2.0.  It is only built when asked for
+(``format=bundle`` or ``format=both``) and holds whole objects only, up to
+:data:`MAX_BUNDLE_CHARS` characters.
 
 Responses are bounded: every field of a row is cut (see
 :func:`summarize_object`; ``raw`` after :data:`MAX_RAW_CHARS`, other fields
@@ -32,6 +40,7 @@ Nothing returned here contains a secret: URLs are redacted and errors are
 import json
 import re
 import time
+import uuid
 
 from . import config, lookup, stix
 from .client import TaxiiError, redact_url
@@ -45,13 +54,17 @@ __all__ = [
     "MAX_FIELD_CHARS",
     "MAX_PATTERN_CHARS",
     "MAX_SAMPLE_CHARS",
+    "MAX_BUNDLE_CHARS",
+    "FORMATS",
     "FORM_FIELD",
     "parse_limit",
+    "parse_format",
     "parse_types",
     "parse_added_after",
     "iter_objects",
     "observables_text",
     "summarize_object",
+    "build_bundle",
     "fetch_sample",
     "run_sample",
     "find_feed",
@@ -59,7 +72,7 @@ __all__ = [
 
 # Query parameters accepted by the REST endpoint.
 SAMPLE_ARGS = ("feed", "url", "account", "taxii_version", "use_proxy", "api_root",
-               "collection", "limit", "types", "added_after")
+               "collection", "limit", "types", "added_after", "format")
 
 DEFAULT_LIMIT = 10
 MAX_LIMIT = 100
@@ -88,6 +101,16 @@ MAX_PATTERN_CHARS = 2000
 # ``truncated=1``.  With the per-field caps above a row is at most about
 # 40 KB, so MAX_LIMIT rows normally fit.
 MAX_SAMPLE_CHARS = 4 * 1024 * 1024
+
+# Bound of the formatted STIX bundle (characters of the pretty-printed JSON).
+# Objects are never cut inside a bundle: only the whole objects that fit are
+# included and the result says ``bundle_truncated=1``.
+MAX_BUNDLE_CHARS = MAX_SAMPLE_CHARS
+
+# ``format``: "objects" (default: one row / entry per object), "bundle" (only
+# the formatted STIX bundle) or "both".
+FORMATS = ("objects", "bundle", "both")
+DEFAULT_FORMAT = "objects"
 
 # Lookback in days accepted by added_after ("7", "7d", "7 days").
 MAX_LOOKBACK_DAYS = 36500
@@ -151,6 +174,18 @@ def parse_limit(value, default=DEFAULT_LIMIT, maximum=MAX_LIMIT):
     if limit < 1:
         raise ValueError("Limit must be a whole number between 1 and {0}.".format(maximum))
     return min(limit, maximum)
+
+
+def parse_format(value):
+    """``objects`` (default, also when blank), ``bundle`` or ``both``.
+    Raises ``ValueError`` for anything else."""
+    text = _clean(value).lower()
+    if not text:
+        return DEFAULT_FORMAT
+    if text not in FORMATS:
+        raise ValueError("Invalid format '{0}': use objects, bundle or both.".format(
+            _clean(value)[:50]))
+    return text
 
 
 def parse_types(value):
@@ -301,8 +336,68 @@ def summarize_object(obj, raw_limit=MAX_RAW_CHARS):
     return row
 
 
+def _pretty(value):
+    return json.dumps(value, indent=2, ensure_ascii=False)
+
+
+def build_bundle(objects, taxii_version="", max_chars=None, new_id=None):
+    """The STIX bundle of ``objects`` (as received), pretty-printed.
+
+    STIX 2.1 (TAXII 2.1, or an unknown version): ``{"type": "bundle", "id":
+    "bundle--<uuid4>", "objects": [...]}``; TAXII 2.0 (STIX 2.0) adds
+    ``"spec_version": "2.0"`` after ``id``.  The objects are not changed (no
+    enrichment, keys in the order the server sent them); the text is
+    ``json.dumps(bundle, indent=2, ensure_ascii=False)``.
+
+    The text is at most ``max_chars`` characters (default
+    :data:`MAX_BUNDLE_CHARS`): objects are never cut, only the leading whole
+    objects that fit are included.  Returns a dict of strings: ``bundle``
+    (the JSON text), ``bundle_id``, ``bundle_count`` (objects in the
+    bundle), ``bundle_total`` (objects sampled), ``bundle_truncated``
+    (``1`` when objects were left out), ``bundle_chars`` and
+    ``bundle_spec_version`` (``2.0`` or ``2.1``).
+    """
+    limit = MAX_BUNDLE_CHARS if max_chars is None else max_chars
+    bundle_id = "bundle--" + str(new_id() if new_id else uuid.uuid4())
+    is_20 = str(taxii_version or "").strip() == "2.0"
+    head = [("type", "bundle"), ("id", bundle_id)]
+    if is_20:
+        head.append(("spec_version", "2.0"))
+    objects = [obj for obj in objects or [] if isinstance(obj, dict)]
+
+    # Size of the bundle with no objects ('"objects": []'), then of each
+    # object as it is laid out inside the bundle: indented by 4 more spaces
+    # on every line, separated by ",\n".  With at least one object the list
+    # is '[\n' + items + '\n  ]' (2 characters more than '[]' plus 4).
+    empty = len(_pretty(dict(head + [("objects", [])])))
+    used = empty
+    included = []
+    for obj in objects:
+        text = _pretty(obj)
+        size = len(text) + 4 * (text.count("\n") + 1)
+        size += 2 if included else 4  # ",\n" separator, or "\n" + "\n  " around the list
+        if used + size > limit:
+            break
+        used += size
+        included.append(obj)
+    text = _pretty(dict(head + [("objects", included)]))
+    if len(text) > limit and included:  # defensive: never above the bound
+        while included and len(text) > limit:
+            included.pop()
+            text = _pretty(dict(head + [("objects", included)]))
+    return {
+        "bundle": text,
+        "bundle_id": bundle_id,
+        "bundle_count": str(len(included)),
+        "bundle_total": str(len(objects)),
+        "bundle_truncated": "1" if len(included) < len(objects) else "0",
+        "bundle_chars": str(len(text)),
+        "bundle_spec_version": "2.0" if is_20 else "2.1",
+    }
+
+
 def fetch_sample(client, feed, limit=DEFAULT_LIMIT, types=None, added_after=None,
-                 clock=time.time):
+                 clock=time.time, fmt=DEFAULT_FORMAT):
     """Request one page of at most ``limit`` objects of a feed's collection.
 
     ``feed`` is a feed dict (``url``, ``api_root``, ``collection``).  The API
@@ -316,7 +411,13 @@ def fetch_sample(client, feed, limit=DEFAULT_LIMIT, types=None, added_after=None
     ``date_added_last``, ``elapsed_ms``, ``feed``, ``truncated`` (``1``
     when rows were left out to keep the response under
     :data:`MAX_SAMPLE_CHARS` characters; ``count`` is then the number of
-    rows returned and ``more`` is ``1``).  Raises :class:`TaxiiError`.
+    rows returned and ``more`` is ``1``), ``format``.
+
+    ``fmt`` (:data:`FORMATS`): with ``bundle`` or ``both`` the summary also
+    holds the :func:`build_bundle` fields (``bundle``, ``bundle_count``,
+    ...) for the objects received; with ``bundle`` no object rows are built
+    (``objects`` is empty and ``count`` is ``bundle_count``, ``truncated``
+    is ``bundle_truncated``).  Raises :class:`TaxiiError`.
     """
     start = clock()
     url = str(feed.get("url") or "").strip()
@@ -350,19 +451,24 @@ def fetch_sample(client, feed, limit=DEFAULT_LIMIT, types=None, added_after=None
     rows = []
     total = 0
     truncated = False
-    for obj in objects:
+    for obj in objects if fmt != "bundle" else []:
         if total >= MAX_SAMPLE_CHARS:
             truncated = True
             break
         row = summarize_object(obj)
         total += sum(len(v) for v in row.values())
         rows.append(row)
+    bundle = None
+    if fmt in ("bundle", "both"):
+        bundle = build_bundle(objects, client.version)
+        if fmt == "bundle":
+            truncated = bundle["bundle_truncated"] == "1"
     if truncated:
         more = True
 
     summary = {
         "kind": "summary",
-        "count": str(len(rows)),
+        "count": bundle["bundle_count"] if fmt == "bundle" else str(len(rows)),
         "limit": str(limit),
         "more": "1" if more else "0",
         "taxii_version": str(client.version or ""),
@@ -376,7 +482,10 @@ def fetch_sample(client, feed, limit=DEFAULT_LIMIT, types=None, added_after=None
         "elapsed_ms": str(int(round((clock() - start) * 1000))),
         "feed": str(feed.get("name") or ""),
         "truncated": "1" if truncated else "0",
+        "format": fmt,
     }
+    if bundle is not None:
+        summary.update(bundle)
     return {"summary": summary, "objects": rows}
 
 
@@ -440,7 +549,8 @@ def run_sample(raw_params, session_key, build_client=None, allow_http=False, log
     form values ``url``, ``account``, ``taxii_version``, ``use_proxy``,
     ``api_root``, ``collection``; plus ``limit`` (default 10, capped at
     :data:`MAX_LIMIT`), ``types`` (default: the saved feed's object types)
-    and ``added_after`` (RFC 3339 or a lookback in days; default none).
+    and ``added_after`` (RFC 3339 or a lookback in days; default none), and
+    ``format`` (:data:`FORMATS`, default ``objects``).
 
     Raises ``ValueError`` for invalid parameters or a credential that is not
     configured for the URL's server (checked before any outbound request,
@@ -453,6 +563,7 @@ def run_sample(raw_params, session_key, build_client=None, allow_http=False, log
     limit = parse_limit(raw.get("limit"))
     types = parse_types(raw.get("types"))
     added_after = parse_added_after(raw.get("added_after"), now=now)
+    fmt = parse_format(raw.get("format"))
     reader = feeds_reader or config.list_feeds_for_session
     feed, saved = _target(raw, session_key, reader, allow_http)
     if saved and not types:
@@ -468,4 +579,5 @@ def run_sample(raw_params, session_key, build_client=None, allow_http=False, log
     feed["timeout"] = str(timeout)
     build = build_client or config.build_client
     client = build(session_key, feed, logger=logger, max_retries=0)
-    return fetch_sample(client, feed, limit=limit, types=types, added_after=added_after)
+    return fetch_sample(client, feed, limit=limit, types=types, added_after=added_after,
+                        fmt=fmt)

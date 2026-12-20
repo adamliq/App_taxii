@@ -1,6 +1,9 @@
 <form version="1.1">
   <label>TAXII 2 Feed Sample</label>
-  <description>A sample of the STIX objects a feed delivers, fetched live from the TAXII server with | taxii2fetch (one request per search). Read only: nothing is indexed and the feed checkpoint is not read or changed. Contacts the TAXII server with the feed credential: requires the list_storage_passwords capability.</description>
+  <description>A sample of the STIX objects a feed delivers, fetched live from the TAXII server with | taxii2fetch (one request per search), as a table, as raw events and as a formatted STIX bundle. Read only: nothing is indexed and the feed checkpoint is not read or changed. Contacts the TAXII server with the feed credential: requires the list_storage_passwords capability.</description>
+  <init>
+    <set token="bundle_note">waiting for the sample</set>
+  </init>
   <fieldset submitButton="true" autoRun="true">
     <input type="dropdown" token="feed" searchWhenChanged="true">
       <label>Feed</label>
@@ -34,7 +37,7 @@
   </fieldset>
 
   <search id="sample">
-    <query>| taxii2fetch feed=$feed|s$ limit=$limit$ types=$types|s$ added_after=$added_after|s$</query>
+    <query>| taxii2fetch feed=$feed|s$ limit=$limit$ types=$types|s$ added_after=$added_after|s$ format=both</query>
     <earliest>-1m</earliest>
     <latest>now</latest>
   </search>
@@ -44,7 +47,7 @@
       <title>Objects returned</title>
       <single>
         <search base="sample">
-          <query>| stats count</query>
+          <query>| where kind="object" | stats count</query>
         </search>
         <option name="underLabel">STIX objects (one page, not indexed)</option>
         <option name="drilldown">none</option>
@@ -54,7 +57,7 @@
       <title>Object types</title>
       <table>
         <search base="sample">
-          <query>| stats count by type | sort - count</query>
+          <query>| where kind="object" | stats count by type | sort - count</query>
         </search>
         <option name="count">10</option>
         <option name="drilldown">none</option>
@@ -64,7 +67,7 @@
       <title>Collection</title>
       <table>
         <search base="sample">
-          <query>| stats count min(date_added) as first_date_added max(date_added) as last_date_added by feed collection_title collection_id taxii_version</query>
+          <query>| where kind="object" | stats count min(date_added) as first_date_added max(date_added) as last_date_added by feed collection_title collection_id taxii_version</query>
         </search>
         <option name="count">5</option>
         <option name="drilldown">none</option>
@@ -79,7 +82,7 @@
       <description>One row per STIX object, in the order the server returned them. Observables are what the modular input would extract from indicator patterns.</description>
       <table>
         <search base="sample">
-          <query>| table type name id modified observables pattern</query>
+          <query>| where kind="object" | table type name id modified observables pattern</query>
         </search>
         <option name="count">25</option>
         <option name="drilldown">none</option>
@@ -94,11 +97,49 @@
       <description>Each object as the modular input would index it (_raw, including the x_splunk_taxii2 block).</description>
       <event>
         <search base="sample">
-          <query>| fields _time _raw type id</query>
+          <query>| where kind="object" | fields _time _raw type id</query>
         </search>
         <option name="type">raw</option>
         <option name="list.drilldown">none</option>
-        <option name="count">10</option>
+        <!-- All sampled objects (at most 100) on one page: the base search
+             also holds the bundle row, and the event viewer pages by the
+             base search's event count, which would add an empty page. -->
+        <option name="count">100</option>
+        <option name="showPager">false</option>
+      </event>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>Formatted STIX bundle: $bundle_note$</title>
+      <html>
+        <p>The same objects as one pretty-printed STIX bundle, exactly as the TAXII server sent them (not enriched: no x_splunk_taxii2 block, keys in the server's order; spec_version 2.0 for TAXII 2.0). The text is the exact bundle, ready to copy; "Show syntax highlighted" switches to Splunk's collapsible JSON view (which sorts the keys). Only whole objects are included, up to about 4 MB.</p>
+      </html>
+      <event>
+        <search base="sample">
+          <query>| where kind="bundle" | fields _time _raw type id count total bundle_truncated spec_version taxii_version</query>
+          <progress>
+            <set token="bundle_note">waiting for the sample</set>
+          </progress>
+          <done>
+            <condition match="'job.resultCount'==0">
+              <set token="bundle_note">no bundle (see the search error)</set>
+            </condition>
+            <condition match="'result.bundle_truncated'==&quot;1&quot;">
+              <set token="bundle_note">STIX $result.spec_version$, $result.count$ of $result.total$ objects (size limit reached, lower the number of objects)</set>
+            </condition>
+            <condition>
+              <set token="bundle_note">STIX $result.spec_version$, $result.count$ objects</set>
+            </condition>
+          </done>
+        </search>
+        <option name="type">raw</option>
+        <option name="list.drilldown">none</option>
+        <option name="raw.drilldown">none</option>
+        <option name="maxLines">0</option>
+        <option name="count">1</option>
+        <option name="showPager">false</option>
       </event>
     </panel>
   </row>
