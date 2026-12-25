@@ -34,8 +34,50 @@
                                 }
                             },
                             {
+                                "label": "Secret",
+                                "field": "credential_source",
+                                "mapping": {
+                                    "local": "Stored in Licoryx TAXII",
+                                    "splunk": "Existing Splunk credential"
+                                }
+                            },
+                            {
                                 "label": "Username",
                                 "field": "username"
+                            }
+                        ],
+                        "moreInfo": [
+                            {
+                                "label": "Name",
+                                "field": "name"
+                            },
+                            {
+                                "label": "TAXII server URL",
+                                "field": "server_url"
+                            },
+                            {
+                                "label": "Authentication type",
+                                "field": "auth_type"
+                            },
+                            {
+                                "label": "Secret",
+                                "field": "credential_source",
+                                "mapping": {
+                                    "local": "Stored in Licoryx TAXII",
+                                    "splunk": "Existing Splunk credential"
+                                }
+                            },
+                            {
+                                "label": "Splunk credential reference",
+                                "field": "splunk_credential"
+                            },
+                            {
+                                "label": "Username",
+                                "field": "username"
+                            },
+                            {
+                                "label": "API key header name",
+                                "field": "api_key_header"
                             }
                         ]
                     },
@@ -285,6 +327,102 @@
                             ]
                         },
                         {
+                            "type": "singleSelect",
+                            "field": "credential_source",
+                            "label": "Secret",
+                            "required": false,
+                            "defaultValue": "local",
+                            "help": "Where the password / API key / token comes from. 'Existing Splunk credential' uses a secret already in Splunk's credential store, e.g. from ES Credential Management (TIF: $user:<username>,realm:<realm>$). It is read at every use, so a password changed there applies at the next poll. Blank = stored in Licoryx TAXII.",
+                            "validators": [
+                                {
+                                    "type": "regex",
+                                    "pattern": "^(local|splunk)?$",
+                                    "errorMsg": "Secret must be local or splunk."
+                                }
+                            ],
+                            "options": {
+                                "disableSearch": true,
+                                "autoCompleteFields": [
+                                    {
+                                        "value": "local",
+                                        "label": "Stored in Licoryx TAXII"
+                                    },
+                                    {
+                                        "value": "splunk",
+                                        "label": "Existing Splunk credential (e.g. ES Credential Management)"
+                                    }
+                                ]
+                            },
+                            "modifyFieldsOnValue": [
+                                {
+                                    "fieldValue": "splunk",
+                                    "fieldsToModify": [
+                                        {
+                                            "fieldId": "password",
+                                            "display": false,
+                                            "required": false
+                                        },
+                                        {
+                                            "fieldId": "api_key",
+                                            "display": false,
+                                            "required": false
+                                        },
+                                        {
+                                            "fieldId": "username",
+                                            "required": false,
+                                            "help": "Optional. Leave blank to use the username of the selected Splunk credential, or enter the TAXII user name if it differs."
+                                        },
+                                        {
+                                            "fieldId": "splunk_credential",
+                                            "display": true,
+                                            "required": true
+                                        }
+                                    ]
+                                },
+                                {
+                                    "fieldValue": "[[any_other_value]]",
+                                    "fieldsToModify": [
+                                        {
+                                            "fieldId": "splunk_credential",
+                                            "display": false,
+                                            "required": false
+                                        },
+                                        {
+                                            "fieldId": "username",
+                                            "help": "TAXII user name (TIF: taxii_username)."
+                                        }
+                                    ]
+                                }
+                            ]
+                        },
+                        {
+                            "type": "singleSelect",
+                            "field": "splunk_credential",
+                            "label": "Existing Splunk credential",
+                            "required": false,
+                            "help": "Choose the entry (username — realm (app)) whose password is used: as the password for Username / password, as the key for API key header, as the token for Bearer token. Only its name is stored here (app:realm:username), never the secret. It must be shared App or Global with read access for the role running the feeds. The secret is only sent to this credential's TAXII server.",
+                            "tooltip": "Lists the entries of Splunk's credential store you can read (requires list_storage_passwords), Enterprise Security apps first. Add-on internal and private entries are not listed.",
+                            "validators": [
+                                {
+                                    "type": "regex",
+                                    "pattern": "^([A-Za-z0-9_.-]{1,100}:[^:\\s]*:[^:\\s]+)?$",
+                                    "errorMsg": "Select an existing Splunk credential from the list."
+                                },
+                                {
+                                    "type": "string",
+                                    "minLength": 0,
+                                    "maxLength": 3200,
+                                    "errorMsg": "Max length of the Splunk credential reference is 3200."
+                                }
+                            ],
+                            "options": {
+                                "display": false,
+                                "endpointUrl": "licoryx_taxii_splunk_credentials",
+                                "labelField": "label",
+                                "valueField": "value"
+                            }
+                        },
+                        {
                             "type": "textarea",
                             "field": "client_cert_pem",
                             "label": "Client certificate (PEM)",
@@ -346,7 +484,7 @@
                     ],
                     "warning": {
                         "create": {
-                            "message": "Secrets (password, API key / token, client certificate and key) are stored encrypted in Splunk's credential manager (storage/passwords), never in a .conf file. Next: on the Inputs page click 'Add TAXII 2 Feed' and select this credential.",
+                            "message": "Secrets (password, API key / token, client certificate and key) are stored encrypted in Splunk's credential manager (storage/passwords), never in a .conf file. Choose Secret = 'Existing Splunk credential' to use a credential that already exists in Splunk (e.g. from ES Credential Management) instead. Next: on the Inputs page click 'Add TAXII 2 Feed' and select this credential.",
                             "alwaysDisplay": true
                         }
                     },
@@ -356,7 +494,9 @@
                             "fields": [
                                 "name",
                                 "server_url",
+                                "credential_source",
                                 "auth_type",
+                                "splunk_credential",
                                 "username",
                                 "password",
                                 "api_key_header",
@@ -375,7 +515,13 @@
                                 "ca_bundle_pem"
                             ]
                         }
-                    ]
+                    ],
+                    "restHandlerModule": "taxii2_rh_account",
+                    "restHandlerClass": "Taxii2AccountHandler",
+                    "hook": {
+                        "src": "account_form_hook",
+                        "type": "external"
+                    }
                 },
                 {
                     "name": "proxy",
@@ -1527,6 +1673,62 @@
                             }
                         },
                         "truncated": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            },
+            {
+                "name": "taxii2_splunk_credentials",
+                "endpoint": "licoryx_taxii_splunk_credentials",
+                "handlerType": "EAI",
+                "capabilities": {
+                    "get": "list_storage_passwords"
+                },
+                "registerHandler": {
+                    "file": "taxii2_rh_splunk_credentials.py",
+                    "actions": [
+                        "list"
+                    ]
+                },
+                "requestParameters": {
+                    "list": {}
+                },
+                "responseParameters": {
+                    "list": {
+                        "label": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "value": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "username": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "realm": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "app": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "sharing": {
+                            "schema": {
+                                "type": "string"
+                            }
+                        },
+                        "es": {
                             "schema": {
                                 "type": "string"
                             }

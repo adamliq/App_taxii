@@ -12,6 +12,12 @@ Configuration and Inputs pages:
   ``solnlib.conf_manager.ConfManager`` with that realm, which transparently
   returns the decrypted values -- exactly how the Splunk ES Threat
   Intelligence Framework keeps TAXII credentials.
+* A credential can instead reference a secret that already exists in
+  ``storage/passwords`` (``credential_source = splunk``, field
+  ``splunk_credential``; e.g. a credential from ES Credential Management).
+  :func:`get_account` then reads that secret on every call with the
+  caller's session key (:func:`read_splunk_secret`); it is never copied or
+  cached.  See :mod:`taxii2_common.splunk_secrets`.
 * Proxy and logging (``licoryx_taxii_settings.conf``, stanzas ``proxy`` and
   ``logging``; the proxy password is encrypted under
   :data:`taxii2_common.SETTINGS_REALM`).
@@ -36,6 +42,7 @@ except ImportError:  # pragma: no cover - Python 2 is not supported
     from urllib import quote as _url_quote  # type: ignore
     from urlparse import urlparse as _urlparse  # type: ignore
 
+from . import splunk_secrets
 from . import (
     ACCOUNT_CONF,
     ACCOUNT_REALM,
@@ -51,6 +58,8 @@ __all__ = [
     "ACCOUNT_SECRET_FIELDS",
     "NUMERIC_FIELDS",
     "get_account",
+    "read_splunk_secret",
+    "validate_account",
     "credential_servers",
     "check_account_for_url",
     "check_account_binding",
@@ -73,6 +82,8 @@ _LOG = logging.getLogger(__name__)
 ACCOUNT_FIELDS = (
     "server_url",
     "auth_type",
+    "credential_source",
+    "splunk_credential",
     "username",
     "password",
     "api_key_header",
@@ -83,6 +94,9 @@ ACCOUNT_FIELDS = (
 )
 # Fields UCC stores in storage/passwords ("encrypted": true).
 ACCOUNT_SECRET_FIELDS = ("password", "api_key", "client_cert_pem", "client_key_pem")
+# Secret fields replaced by the referenced Splunk secret when
+# credential_source is "splunk" (their stored values are then ignored).
+ACCOUNT_REFERENCED_FIELDS = ("password", "api_key")
 
 # Fields of the proxy stanza (Configuration > Proxy).
 PROXY_FIELDS = (
@@ -201,13 +215,23 @@ def _get_stanza(session_key, conf_name, realm, stanza):
 # Credentials, proxy, logging
 # ---------------------------------------------------------------------------
 
-def get_account(session_key, name):
+def get_account(session_key, name, resolve_secret=True, secret_reader=None):
     """Return the decrypted fields of credential ``name``.
 
     Returns ``{}`` when ``name`` is blank (anonymous access).  Raises
     :class:`TaxiiError` with a hint when the credential does not exist or
     its secrets could not be decrypted.  The returned dict contains ``name``
-    plus :data:`ACCOUNT_FIELDS` (missing ones as ``None``).
+    plus :data:`ACCOUNT_FIELDS` (missing ones as ``None``);
+    ``credential_source`` is always ``local`` or ``splunk``.
+
+    For ``credential_source = splunk`` the stored ``password`` / ``api_key``
+    are ignored and, when ``resolve_secret`` is true, the referenced Splunk
+    secret is read now (:func:`read_splunk_secret`, never cached) and put in
+    ``password`` (auth type ``basic``; ``username`` defaults to the
+    referenced entry's username when the credential's own is blank) or
+    ``api_key`` (``api_key`` / ``bearer``).  ``splunk_ref`` then holds
+    ``(app, realm, username)`` of the reference.  ``resolve_secret=False``
+    (used when only the TAXII server URL is needed) skips the lookup.
     """
     name = _clean(name)
     if not name:
@@ -223,6 +247,11 @@ def get_account(session_key, name):
     for field in ACCOUNT_FIELDS:
         value = stanza.get(field)
         account[field] = value if value not in (None, "") else None
+    source = splunk_secrets.normalise_source(account.get("credential_source"))
+    account["credential_source"] = source
+    if source == splunk_secrets.SOURCE_SPLUNK:
+        for field in ACCOUNT_REFERENCED_FIELDS:
+            account[field] = None
     for field in ACCOUNT_SECRET_FIELDS:
         if account.get(field) == _ENCRYPTED_PLACEHOLDER:
             raise TaxiiError(
@@ -230,7 +259,160 @@ def get_account(session_key, name):
                 hint="Re-enter the secret in Configuration > Credentials. The role "
                      "running the input needs the list_storage_passwords capability.",
             )
+    if source == splunk_secrets.SOURCE_SPLUNK:
+        try:
+            ref = splunk_secrets.parse_reference(account.get("splunk_credential"))
+        except ValueError as exc:
+            raise TaxiiError(
+                "Credential '{0}' uses an existing Splunk credential, but {1}".format(
+                    name, _lower_first(str(exc)).rstrip(".")),
+                hint="Edit the credential in Configuration > Credentials and select the "
+                     "existing Splunk credential again.")
+        account["splunk_ref"] = ref
+        auth_type = (_clean(account.get("auth_type")) or "basic").lower()
+        if resolve_secret and auth_type != "none":
+            secret = read_splunk_secret(session_key, ref[0], ref[1], ref[2],
+                                        fetch=secret_reader, account_name=name)
+            if auth_type == "basic":
+                account["password"] = secret
+                if not _clean(account.get("username")):
+                    account["username"] = ref[2]
+            else:
+                account["api_key"] = secret
     return account
+
+
+def _lower_first(text):
+    return text[:1].lower() + text[1:] if text else text
+
+
+def _fetch_storage_password(session_key, app, path):
+    """GET ``/servicesNS/nobody/<app>/storage/passwords/<path>`` (JSON).
+
+    Returns the parsed body, or ``None`` for HTTP 404.  Other HTTP errors
+    propagate as ``splunklib.binding.HTTPError``.
+    """
+    from solnlib.splunk_rest_client import SplunkRestClient  # lazy
+    from splunklib import binding  # lazy
+
+    client = SplunkRestClient(session_key, app, owner="nobody")
+    segment = binding.UrlEncoded("storage/passwords/" + path, skip_encode=True)
+    try:
+        response = client.get(segment, owner="nobody", app=app, output_mode="json")
+    except binding.HTTPError as exc:
+        if getattr(exc, "status", None) == 404:
+            return None
+        raise
+    return _read_body(response)
+
+
+def read_splunk_secret(session_key, app, realm, username, fetch=None, account_name=None):
+    """Read the secret of an existing ``storage/passwords`` entry.
+
+    The entry is looked up by name in the namespace of its owning ``app``
+    (``servicesNS/nobody/<app>``) with ``session_key``: the modular input's
+    system session, or the user session of a REST handler / search command
+    (the user needs ``list_storage_passwords`` and read access to the entry).
+    The answer must be the entry with exactly that username and realm owned
+    by ``app``.  The secret (``clear_password``) is returned and never logged,
+    cached or included in an error.
+
+    ``fetch(session_key, app, path)`` (tests) defaults to
+    :func:`_fetch_storage_password`.  Raises :class:`TaxiiError` with a hint
+    when the entry is missing, excluded (:func:`splunk_secrets.exclusion_reason`),
+    not readable or has no password.
+    """
+    realm = realm or ""
+    # The messages name only the Licoryx credential, never the referenced
+    # app / realm / username: feed errors end up in checkpoints, logs and
+    # dashboards that every role can read, while the reference itself is only
+    # readable by admin / sc_admin (licoryx_taxii_account.conf).
+    what = (u"The Splunk credential referenced by credential '{0}'".format(account_name)
+            if account_name else u"The referenced Splunk credential")
+    edit_hint = (u"Edit the credential{0} in Configuration > Credentials and select another "
+                 u"existing Splunk credential, or store the secret in Licoryx TAXII.".format(
+                     u" '{0}'".format(account_name) if account_name else u""))
+    reason = splunk_secrets.exclusion_reason(app, realm, username)
+    if reason:
+        # (the reason may name the owning app: it is not part of the message)
+        raise TaxiiError(u"{0} cannot be used: it is an internal or private Splunk "
+                         u"credential that Licoryx TAXII may not reference".format(what),
+                         hint=edit_hint)
+    fetch = fetch or _fetch_storage_password
+    path = splunk_secrets.entry_path(realm, username)
+    try:
+        data = fetch(session_key, app, path)
+    except TaxiiError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - class / status only: may hold the body
+        status = getattr(exc, "status", None)
+        if status in (401, 403):
+            raise TaxiiError(
+                u"{0} could not be read: permission denied (HTTP {1})".format(
+                    what, status),
+                hint=u"Reading it requires the list_storage_passwords capability and read "
+                     u"permission on the credential (ES: Configure > General settings > "
+                     u"Credentials, or Settings > Users and roles). " + edit_hint)
+        raise TaxiiError(
+            u"{0} could not be read ({1}{2})".format(
+                what, exc.__class__.__name__,
+                u", HTTP {0}".format(status) if status else u""),
+            hint=u"Check that splunkd is reachable and try again.")
+    entry = None
+    for candidate in (data or {}).get("entry") or []:
+        content = candidate.get("content") or {}
+        acl = candidate.get("acl") or content.get("eai:acl") or {}
+        if (content.get("username") == username and (content.get("realm") or "") == realm
+                and str((acl or {}).get("app") or app) == app):
+            entry = content
+            break
+    if entry is None:
+        raise TaxiiError(
+            u"{0} was not found or is not shared with Licoryx TAXII".format(what),
+            hint=u"Check that the credential still exists (ES: Configure > General "
+                 u"settings > Credentials; Splunk: storage/passwords) with the app, realm "
+                 u"and username shown for this credential in Configuration > Credentials, "
+                 u"and that its sharing is App or Global with read access for the role "
+                 u"that runs the feed. " + edit_hint)
+    secret = entry.get("clear_password")
+    if not isinstance(secret, str) or not secret:
+        raise TaxiiError(
+            u"{0} has no password".format(what),
+            hint=u"Set the password of the credential where it was created (e.g. ES "
+                 u"Credential Management). " + edit_hint)
+    return secret
+
+
+def validate_account(params):
+    """Problems (list of messages) with the secret source of credential
+    ``params`` (a stanza / form payload); empty when it is fine.
+
+    For ``credential_source = splunk``: ``splunk_credential`` must be a valid
+    reference (:func:`splunk_secrets.parse_reference`) to an entry that may be
+    referenced, and the auth type must use a secret (basic, api_key, bearer).
+    Local credentials keep their existing rules (enforced by the form and the
+    field validators).
+    """
+    params = params or {}
+    errors = []
+    if splunk_secrets.normalise_source(params.get("credential_source")) != \
+            splunk_secrets.SOURCE_SPLUNK:
+        return errors
+    auth_type = (_clean(params.get("auth_type")) or "basic").lower()
+    if auth_type == "none":
+        errors.append("Authentication type None uses no secret: choose Username / "
+                      "password, API key header or Bearer token to use an existing "
+                      "Splunk credential, or store the credential in Licoryx TAXII.")
+    try:
+        app, realm, username = splunk_secrets.parse_reference(params.get("splunk_credential"))
+    except ValueError as exc:
+        errors.append(str(exc))
+    else:
+        reason = splunk_secrets.exclusion_reason(app, realm, username)
+        if reason:
+            errors.append(u"The Splunk credential {0} cannot be used: {1}.".format(
+                splunk_secrets.describe_reference(app, realm, username), reason))
+    return errors
 
 
 # ---------------------------------------------------------------------------
@@ -292,7 +474,7 @@ def check_account_binding(session_key, url, account_name, feeds_reader=None):
     account_name = _clean(account_name)
     if not account_name:
         return
-    account = get_account(session_key, account_name)
+    account = get_account(session_key, account_name, resolve_secret=False)
     if same_origin(account.get("server_url"), url):
         return
     feeds = (feeds_reader or list_feeds_for_session)(session_key)
@@ -386,6 +568,11 @@ def build_auth(account):
     A blank ``auth_type`` is treated as ``basic`` when a username or password
     is present, else ``none``.  Raises :class:`TaxiiError` naming (never
     showing) the missing fields when the credential is incomplete.
+
+    The returned auth carries ``credential_source`` (``local`` / ``splunk``)
+    and ``splunk_reference`` (the ``<app>:<realm>:<username>`` reference of
+    the Splunk credential the secret was read from, never the secret) for
+    diagnostics.
     """
     if not account:
         return TaxiiAuth("none")
@@ -402,6 +589,11 @@ def build_auth(account):
         client_key_pem=account.get("client_key_pem"),
         ca_bundle_pem=account.get("ca_bundle_pem"),
     )
+    auth.credential_source = splunk_secrets.normalise_source(account.get("credential_source"))
+    ref = account.get("splunk_ref")
+    auth.splunk_reference = (splunk_secrets.encode_reference(*ref)
+                             if auth.credential_source == splunk_secrets.SOURCE_SPLUNK and ref
+                             else None)
     missing = auth.missing_fields()
     if missing:
         raise TaxiiError(

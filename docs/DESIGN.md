@@ -50,6 +50,9 @@ licoryx_taxii/
       taxii2_common/lookup.py     Splunk-free logic of the guided create UI (unit tested)
       taxii2_common/sample.py     Splunk-free logic of "Get sample" (unit tested)
       taxii2_rh_sample.py         REST handler licoryx_taxii_sample
+      taxii2_rh_account.py        UCC restHandlerModule of the account tab (existing Splunk credential checks)
+      taxii2_rh_splunk_credentials.py REST licoryx_taxii_splunk_credentials (existing Splunk credential picker)
+      taxii2_common/splunk_secrets.py Splunk-free reference encoding + picker filtering (unit tested)
       taxii2_common/__init__.py   constants (below)
       taxii2_common/client.py     TAXII 2.0/2.1 HTTP client
       taxii2_common/stix.py       STIX object handling + pattern → observables
@@ -71,12 +74,14 @@ licoryx_taxii/
       data/ui/views/taxii2_troubleshooting.xml
       data/ui/views/taxii2_sample.xml      ("TAXII 2 Feed Sample")
     appserver/static/js/build/custom/
-      feed_form_hook.js  sample_preview.js (form control)  sample_link_cell.js (table cell)
+      feed_form_hook.js  account_form_hook.js  sample_preview.js (form control)
+      sample_link_cell.js (table cell)
     metadata/default.meta         (replaces UCC's generated one: app-wide [] stanza plus
                                    admin/sc_admin-only access to the diagnostic commands)
 tests/
   conftest.py  mock_taxii_server.py  test_client.py  test_stix.py
   test_feed_runner.py  test_diagnostics.py  test_lookup.py  test_sample.py
+  test_splunk_credentials.py
 scripts/build.sh                  ucc-gen build + package + appinspect
 ```
 
@@ -130,11 +135,83 @@ This mirrors TIF Credential Management. Fields:
 | password | text, encrypted | basic |
 | api_key_header | text | default `Authorization`... no: default `X-API-Key`; for api_key |
 | api_key | text, encrypted | api_key / bearer token (bearer uses this field as the token) |
+| credential_source | singleSelect | `local` (default, "Stored in Licoryx TAXII"; blank / missing = `local` for older credentials) or `splunk` ("Existing Splunk credential (e.g. ES Credential Management)") — see "Existing Splunk credentials" below |
+| splunk_credential | singleSelect (dynamic, `endpointUrl: licoryx_taxii_splunk_credentials`) | only for `splunk`: reference `<app>:<realm>:<username>` (realm / username percent-encoded) to a `storage/passwords` entry; never a secret |
 | client_cert_pem | textarea, encrypted, optional | PEM client certificate for mutual TLS (TIF supports cert_file) |
 | client_key_pem | textarea, encrypted, optional | PEM private key |
 | ca_bundle_pem | textarea, optional, not encrypted | extra trusted CA(s) PEM for private PKI; verification is never disabled |
 
-Table header: Name, TAXII server, Auth type, Username.
+Table header: Name, TAXII server, Auth type, Secret (credential_source), Username;
+moreInfo adds the Splunk credential reference.
+
+### Existing Splunk credentials (`credential_source = splunk`)
+
+A credential can reference a secret that already exists in `storage/passwords`
+instead of storing one — typically a credential from ES *Configure → General
+settings → Credentials* (TIF `$user:<username>,realm:<realm>$`), stored as
+`[credential:<realm>:<username>:]` in the passwords.conf of the app chosen in
+ES (`SplunkEnterpriseSecuritySuite`, `SA-UEBA`, ... — so the app is part of the
+reference; app-shared entries are only visible in their own app's namespace).
+
+* **Reference** (`taxii2_common/splunk_secrets.py`): `splunk_credential =
+  <app>:<realm>:<username>`, app `^[A-Za-z0-9_.-]{1,100}$`, realm and username
+  percent-encoded (`quote(safe="_.-~")`, canonical form only), realm may be
+  empty. The storage/passwords entry name is `<realm>:<username>:` with `\` →
+  `\\` and `:` → `\:` in both parts (as splunkd names them, verified on 9.4),
+  percent-encoded as one path segment.
+* **Picker** `GET licoryx_taxii_splunk_credentials` (`taxii2_rh_splunk_credentials.py`,
+  list only, `list_storage_passwords` in restmap.conf *and* in code): lists
+  `/servicesNS/-/-/storage/passwords?count=0&f=username&f=realm&f=eai:acl` with the
+  caller's session (splunkd then omits `clear_password` / `encr_password`; secret
+  keys are dropped anyway; `search=` is never used — it also matches secret
+  values). Entries: `label` `username — realm (app)` (`(no realm)`), `value` (the
+  reference), `username`, `realm`, `app`, `sharing`, `es`; ES apps
+  (`SplunkEnterpriseSecuritySuite`, `missioncontrol`, `DA-ESS-*`, `SA-*`) first,
+  then app / realm / username. Deny-list (`exclusion_reason`, also enforced when
+  saving and at run time): realm `__REST_CREDENTIAL__#*` (UCC-internal secrets of
+  every add-on, ours included), app `licoryx_taxii`, Splunk-internal apps
+  (`INTERNAL_APPS`: splunk_secure_gateway, splunk_instrumentation, splunk_assist,
+  splunk_rapid_diag, splunk_monitoring_console, splunk_httpinput, ...), sharing
+  `user` (the input reads as `nobody`), blank username.
+* **Run time** (`config.get_account` → `config.read_splunk_secret`): every call
+  reads `GET /servicesNS/nobody/<app>/storage/passwords/<name>` with the caller's
+  session key (system key in the modular input, user key in REST handlers and
+  search commands — `list_storage_passwords` is already required there) and
+  accepts only the entry with exactly that username, realm and `acl.app`. Nothing
+  is cached. `basic`: password = `clear_password`, username = the credential's
+  own username if set, else the entry's username. `api_key`: key =
+  `clear_password` (header from `api_key_header`). `bearer`: token =
+  `clear_password`. `none`: nothing read. Locally stored `password` / `api_key`
+  are ignored. Missing / unreadable / no password → `TaxiiError` with a hint
+  (`The Splunk credential referenced by credential 'taxii_es' was not found or is
+  not shared with Licoryx TAXII`; the messages never name the referenced app /
+  realm / username, because feed errors reach checkpoints, logs and dashboards
+  that every role reads); `| taxii2test` (admin only) reports it as a FAIL of
+  step 1 and shows `credential_source=splunk splunk_credential=<ref>` when it
+  resolves.
+* **Who sees the reference**: `metadata/default.meta` limits
+  `[licoryx_taxii_account]` (the conf, hence `configs/conf-licoryx_taxii_account`
+  and the UCC handler that reads it) to `read/write : [ admin, sc_admin ]`, and
+  `Taxii2AccountHandler` requires `list_storage_passwords` for every action
+  (`require_capability`, fail closed). `taxii2feeds` reads only the credential
+  name from inputs.conf, so it still works for every role.
+  `check_account_binding` reads the stanza with `resolve_secret=False`: the server
+  binding (`server_url` or a feed using the credential) is unchanged.
+* **Save** (`restHandlerModule: taxii2_rh_account`, `Taxii2AccountHandler`):
+  stored values merged with the payload; `splunk` requires a valid, allowed
+  reference, an auth type other than `none`, and the entry must be readable with
+  the caller's session (read and discarded), else HTTP 400. On success `password`
+  and `api_key` are set to `""` (UCC deletes our stored copies). `local` clears a
+  leftover `splunk_credential`.
+* **Form** (`account_form_hook.js`): UCC applies every `modifyFieldsOnValue` rule
+  on load (entity order: `credential_source` after `auth_type`) but only the
+  changed field's rules on a change, so the hook recomputes display / required of
+  username, password, api_key_header, api_key and splunk_credential from both
+  `credential_source` and `auth_type` after either changes, and shows `local` for
+  older credentials without the field.
+* ES certificate files (`<app>/auth/`, TIF `cert_file` / `key_file`) are not
+  referenceable (not enumerable over REST, not manageable on Splunk Cloud); mTLS
+  PEMs stay local fields.
 
 ### Configuration → Proxy tab (UCC `proxyTab` type, or explicit fields)
 
@@ -398,7 +475,10 @@ def object_date_added(obj) -> str|None           # obj.get("date_added") (some s
 ## config.py — public interface (uses solnlib lazily)
 
 ```python
-def get_account(session_key, name) -> dict           # decrypted account fields; {} if name blank
+def get_account(session_key, name, resolve_secret=True) -> dict  # decrypted account fields; {} if name blank
+    # credential_source=splunk: password / api_key read from the referenced storage/passwords entry
+def read_splunk_secret(session_key, app, realm, username) -> str  # TaxiiError with hint when unreadable
+def validate_account(params) -> list[str]            # credential_source / splunk_credential rules
 def get_proxy(session_key) -> dict                   # proxy stanza; {} if disabled
 def get_log_level(session_key) -> str
 def build_proxy_url(proxy: dict) -> str|None         # http://user:pass@host:port (url-quoted)

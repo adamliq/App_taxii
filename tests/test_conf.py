@@ -80,6 +80,16 @@ def test_default_meta_restricts_diagnostic_commands():
     assert "commands/taxii2feeds" not in meta
 
 
+def test_default_meta_restricts_credentials_conf():
+    # The credentials name the referenced storage/passwords entry (app, realm,
+    # username) and the server it is sent to: admin / sc_admin only, also for
+    # configs/conf-licoryx_taxii_account.
+    meta = conf("metadata", "default.meta")
+    stanza = meta["licoryx_taxii_account"]
+    assert stanza["access"] == "read : [ admin, sc_admin ], write : [ admin, sc_admin ]"
+    assert stanza["export"] == "system"
+
+
 def test_troubleshooting_dashboard_escapes_the_feed_token():
     xml = read("default", "data", "ui", "views", "taxii2_troubleshooting.xml")
     queries = re.findall(r"<query>(.*?)</query>", xml, re.S)

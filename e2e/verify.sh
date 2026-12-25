@@ -8,12 +8,19 @@
 #       formatted STIX bundle (format=both / bundle, TAXII 2.1 and 2.0),
 #       | taxii2fetch format=bundle, and no checkpoint change / nothing
 #       indexed (feed disabled meanwhile)
+#   the credential using an existing Splunk (ES) credential (from
+#       e2e/ui_splunk_credential.js): only the reference is stored (conf
+#       stanza, storage/passwords), the picker returns no secrets, FEED_ES
+#       is healthy and | taxii2test passes, a rotated entry password gives an
+#       authentication FAIL and restoring it a PASS, a deleted entry gives a
+#       clear error in | taxii2test and at save (then it is recreated)
 # and greps splunkd.log / licoryx_taxii logs (current Splunk start) for errors.
 #
 # Environment: SPLUNK_MGMT (https://localhost:8089), SPLUNK_USER (admin),
 #   SPLUNK_PASSWORD (Chang3d!Pass), FEED_NAME (demo_feed), INDEX (main),
 #   CONTAINER (splunk), EXPECTED_MIN (1), WAIT_SECONDS (180), CRED_NAME
-#   (taxii_basic), FEED_URL (https://localhost:8443/taxii2/).
+#   (taxii_basic), FEED_URL (https://localhost:8443/taxii2/), ES_CRED (taxii_es),
+#   FEED_ES (demo_feed_es), TAXII_USER (taxii), TAXII_PASS (taxiipass).
 # NOTE: curl -k is used for the test container's default self-signed mgmt cert only.
 set -uo pipefail
 
@@ -341,6 +348,170 @@ else
 fi
 log "feed ${FEED} re-enabled: HTTP $(feed_toggle enable)"
 
+# --- 3c. credential using an existing Splunk (ES) credential ----------------------------
+# Needs e2e/ui_splunk_credential.js (credential ES_CRED -> storage/passwords
+# entry es_taxii:<TAXII_USER> in app search, feed FEED_ES).  Checks that
+# Licoryx TAXII stores only the reference, that the picker never returns
+# secrets, that the feed polls and | taxii2test passes with the referenced
+# secret, that a rotation of the entry applies without editing Licoryx TAXII
+# (wrong password -> authentication FAIL; restored -> PASS), and that a
+# deleted entry gives a clear error in | taxii2test and at save.  FEED_ES is
+# disabled during the rotation / missing-entry checks so no poll fails.
+ES_CRED="${ES_CRED:-taxii_es}"
+FEED_ES="${FEED_ES:-demo_feed_es}"
+TAXII_USER="${TAXII_USER:-taxii}"
+TAXII_PASS="${TAXII_PASS:-taxiipass}"
+ES_REF="search:es_taxii:${TAXII_USER}"
+ES_ENTRY="${MGMT}/servicesNS/nobody/search/storage/passwords/es_taxii%3A${TAXII_USER}%3A"
+ACCT_EP="${MGMT}/servicesNS/nobody/${APP}/licoryx_taxii_account"
+es_feed_toggle() {
+    local flag=0; [ "$1" = "disable" ] && flag=1
+    curl -ks -u "${AUTH}" -o /dev/null -w '%{http_code}' \
+        "${MGMT}/servicesNS/nobody/${APP}/licoryx_taxii_taxii2_feed/${FEED_ES}" -d "disabled=${flag}"
+}
+es_test() {  # prints "step|check|status|detail|remediation" rows of | taxii2test feed=FEED_ES
+    search "| taxii2test feed=${FEED_ES}" -1m | python3 -c '
+import json, sys
+try:
+    doc = json.loads(sys.stdin.read())
+except ValueError:
+    sys.exit(0)
+for r in doc.get("results", []):
+    print("|".join(str(r.get(k, "")).replace("|", "/").replace("\n", " ")
+                   for k in ("step", "check", "status", "detail", "remediation")))
+'
+}
+es_all_pass() {  # stdin: es_test rows; true when there are rows and none FAIL / WARN
+    awk -F'|' 'NF{n++} $3=="FAIL"||$3=="WARN"{bad++} END{exit !(n>=10 && !bad)}'
+}
+if [ "$(curl -ks -u "${AUTH}" -o /dev/null -w '%{http_code}' "${ACCT_EP}/${ES_CRED}?output_mode=json")" != "200" ]; then
+    bad "credential ${ES_CRED} not found (run e2e/ui_splunk_credential.js first); existing Splunk credential checks skipped"
+else
+    # Only the reference is stored: the conf stanza and storage/passwords.
+    stanza=$(docker exec -u splunk "${CONTAINER}" bash -c \
+        "sed -n '/^\[${ES_CRED}\]/,/^\[/p' /opt/splunk/etc/apps/${APP}/local/${APP}_account.conf" 2>/dev/null)
+    keys=$(printf '%s\n' "${stanza}" | sed -n 's/^\([a-z_]*\) = .*/\1/p' | sort | tr '\n' ' ')
+    log "${APP}_account.conf [${ES_CRED}] keys: ${keys}"
+    if printf '%s\n' "${stanza}" | grep -qx "credential_source = splunk" \
+            && printf '%s\n' "${stanza}" | grep -qx "splunk_credential = ${ES_REF}" \
+            && ! printf '%s\n' "${stanza}" | grep -qE '^(password|api_key) = .' \
+            && ! printf '%s' "${stanza}" | grep -qF "${TAXII_PASS}"; then
+        ok "conf stanza ${ES_CRED} holds only the reference ${ES_REF} (no password / API key, no secret)"
+    else
+        bad "conf stanza ${ES_CRED} is not a plain reference (keys: ${keys})"
+    fi
+    ucc=$(curl -ks -u "${AUTH}" "${MGMT}/servicesNS/-/-/storage/passwords?output_mode=json&count=0&f=realm&f=username" \
+        | python3 -c 'import json,sys; n=sys.argv[1]; print(sum(1 for e in json.load(sys.stdin)["entry"] if "#licoryx_taxii#" in e["name"] and ":"+n+"``" in e["name"]))' "${ES_CRED}")
+    if [ "${ucc}" = "0" ]; then
+        ok "storage/passwords has no Licoryx TAXII secret entry for ${ES_CRED}"
+    else
+        bad "storage/passwords holds ${ucc} Licoryx TAXII secret entries for ${ES_CRED}"
+    fi
+    pick=$(curl -ks -u "${AUTH}" -w ' %{http_code}' \
+        "${MGMT}/servicesNS/nobody/${APP}/licoryx_taxii_splunk_credentials?output_mode=json&count=0")
+    if [ "${pick##* }" = "200" ] && printf '%s' "${pick}" | grep -qF "\"${ES_REF}\"" \
+            && ! printf '%s' "${pick}" | grep -qF "${TAXII_PASS}" \
+            && ! printf '%s' "${pick}" | grep -qE 'clear_password|encr_password|REST_CREDENTIAL'; then
+        ok "picker endpoint lists ${ES_REF} and returns no secrets / internal entries"
+    else
+        bad "picker endpoint: missing ${ES_REF} or returned secrets / internal entries"
+    fi
+
+    # A role without list_storage_passwords sees neither the reference nor the
+    # credential settings: picker, Credentials handler and configs/conf-* refuse.
+    PROBE_USER="licoryx_probe_$$"
+    PROBE_PASS=$(python3 -c 'import secrets; print("Pr0be-" + secrets.token_urlsafe(18))')
+    code=$(curl -ks -u "${AUTH}" -o /dev/null -w '%{http_code}' "${MGMT}/services/authentication/users" \
+        -d "name=${PROBE_USER}" -d roles=user --data-urlencode "password=${PROBE_PASS}")
+    if [ "${code}" = "201" ]; then
+        probe_leak=""
+        for ep in "servicesNS/nobody/${APP}/licoryx_taxii_splunk_credentials" \
+                  "servicesNS/nobody/${APP}/licoryx_taxii_account/${ES_CRED}" \
+                  "servicesNS/nobody/${APP}/licoryx_taxii_account" \
+                  "servicesNS/-/-/configs/conf-${APP}_account" \
+                  "servicesNS/nobody/${APP}/configs/conf-${APP}_account/${ES_CRED}"; do
+            body=$(curl -ks -u "${PROBE_USER}:${PROBE_PASS}" "${MGMT}/${ep}?output_mode=json&count=0")
+            if printf '%s' "${body}" | grep -qE "es_taxii|\"${ES_CRED}\"|localhost:8443"; then
+                probe_leak="${probe_leak} ${ep}"
+            fi
+        done
+        curl -ks -u "${AUTH}" -o /dev/null -X DELETE "${MGMT}/services/authentication/users/${PROBE_USER}"
+        if [ -z "${probe_leak}" ]; then
+            ok "role 'user' cannot read ${ES_CRED} or its reference (picker, handler, configs/conf-*)"
+        else
+            bad "role 'user' can read credential settings via:${probe_leak}"
+        fi
+    else
+        bad "could not create probe user (HTTP ${code}); permission probe skipped"
+    fi
+    unset PROBE_PASS
+
+    # The feed polls with the referenced secret.
+    health=""; deadline=$((SECONDS + WAIT_SECONDS))
+    while [ "${SECONDS}" -lt "${deadline}" ]; do
+        health=$(search "| taxii2feeds | search name=\"${FEED_ES}\" | eval h=health.\"|\".objects_total | fields h" -1m | field_values h)
+        [ "${health%%|*}" = "ok" ] && [ "${health#*|}" -gt 0 ] 2>/dev/null && break
+        sleep 10
+    done
+    if [ "${health%%|*}" = "ok" ] && [ "${health#*|}" -gt 0 ] 2>/dev/null; then
+        ok "taxii2feeds: ${FEED_ES} health ok (objects_total ${health#*|})"
+    else
+        bad "taxii2feeds: ${FEED_ES} not healthy (health|objects_total = ${health:-<none>})"
+    fi
+    rows=$(es_test)
+    if printf '%s\n' "${rows}" | es_all_pass \
+            && printf '%s\n' "${rows}" | grep -q "^1|configuration|PASS|.*credential_source=splunk splunk_credential=${ES_REF}"; then
+        ok "taxii2test feed=${FEED_ES}: all steps pass, step 1 shows credential_source=splunk"
+    else
+        printf '%s\n' "${rows}" | cut -c1-300 | sed 's/^/    /'; bad "taxii2test feed=${FEED_ES} did not pass"
+    fi
+
+    log "rotation / missing-entry checks (feed ${FEED_ES} disabled meanwhile: HTTP $(es_feed_toggle disable))"
+    # Rotation: a wrong password in the entry -> authentication FAIL, restored -> PASS.
+    code=$(curl -ks -u "${AUTH}" -o /dev/null -w '%{http_code}' "${ES_ENTRY}" -d password=wrong-rotated-secret)
+    rows=$(es_test)
+    auth_row=$(printf '%s\n' "${rows}" | grep '^6|authentication|')
+    log "rotated (HTTP ${code}): $(printf '%s' "${auth_row}" | cut -c1-300)"
+    if printf '%s' "${auth_row}" | grep -q "^6|authentication|FAIL|HTTP 401 .*splunk_credential=${ES_REF}|.*Credential Management"; then
+        ok "rotated entry (wrong password): taxii2test authentication FAIL naming ${ES_REF}"
+    else
+        bad "rotated entry: taxii2test authentication did not FAIL with a clear message"
+    fi
+    code=$(curl -ks -u "${AUTH}" -o /dev/null -w '%{http_code}' "${ES_ENTRY}" --data-urlencode "password=${TAXII_PASS}")
+    if [ "${code}" = "200" ] && es_test | es_all_pass; then
+        ok "restored entry: taxii2test passes again without editing ${ES_CRED}"
+    else
+        bad "restored entry (HTTP ${code}): taxii2test does not pass"
+    fi
+
+    # Missing entry: clear error in | taxii2test and at save.
+    code=$(curl -ks -u "${AUTH}" -o /dev/null -w '%{http_code}' -X DELETE "${ES_ENTRY}")
+    row1=$(es_test | grep '^1|configuration|')
+    log "entry deleted (HTTP ${code}): $(printf '%s' "${row1}" | cut -c1-300)"
+    if printf '%s' "${row1}" | grep -q "^1|configuration|FAIL|The Splunk credential referenced by credential '${ES_CRED}' was not found.*|.*Configuration > Credentials" \
+            && ! printf '%s' "${row1}" | grep -qE "es_taxii|in app 'search'"; then
+        ok "missing entry: taxii2test FAILs at step 1 with a clear message naming only ${ES_CRED}"
+    else
+        bad "missing entry: taxii2test step 1 did not FAIL clearly"
+    fi
+    res=$(curl -ks -u "${AUTH}" -w ' %{http_code}' "${ACCT_EP}/${ES_CRED}" -d output_mode=json \
+        --data-urlencode "splunk_credential=${ES_REF}")
+    if [ "${res##* }" = "400" ] && printf '%s' "${res}" | grep -q "Could not use the existing Splunk credential: .*was not found"; then
+        ok "missing entry: saving ${ES_CRED} is refused (400) with a clear message"
+    else
+        log "save -> $(printf '%s' "${res}" | tail -c 300)"; bad "missing entry: saving ${ES_CRED} was not refused"
+    fi
+    curl -ks -u "${AUTH}" -o /dev/null "${MGMT}/servicesNS/nobody/search/storage/passwords" \
+        -d "name=${TAXII_USER}" -d realm=es_taxii --data-urlencode "password=${TAXII_PASS}"
+    curl -ks -u "${AUTH}" -o /dev/null "${ES_ENTRY}/acl" -d sharing=global -d owner=nobody
+    if es_test | es_all_pass; then
+        ok "entry recreated: taxii2test passes again"
+    else
+        bad "entry recreated: taxii2test does not pass"
+    fi
+    log "feed ${FEED_ES} re-enabled: HTTP $(es_feed_toggle enable)"
+fi
+
 # --- 4. logs ---
 # splunkd.log is scanned from the last "Splunkd starting" line only (the
 # current install). Ignored: UCC's 404 "Could not find object" lines from
@@ -375,7 +546,8 @@ sd_err=$(docker exec -u splunk "${CONTAINER}" bash -c \
      | grep -v 'AdminManagerExternal .* Could not verify the TAXII feed' \\
      | grep -v 'AdminManagerExternal .* is not configured for https://localhost:9443' \\
      | grep -v 'AdminManagerExternal .* The API root was cleared' \\
-     | grep -v \"AdminManagerExternal .* Could not get a sample: Collection 'Restricted'\" | tail -n 20 | cut -c1-400" || true)
+     | grep -v \"AdminManagerExternal .* Could not get a sample: Collection 'Restricted'\" \\
+     | grep -v \"AdminManagerExternal .* Could not use the existing Splunk credential: The Splunk credential referenced by credential '${ES_CRED}' was not found\" | tail -n 20 | cut -c1-400" || true)
 ta_files=$(docker exec -u splunk "${CONTAINER}" bash -c "ls /opt/splunk/var/log/splunk/ | grep -i taxii" || true)
 log "ta log files: $(echo ${ta_files})"
 if [ -n "${ta_err}" ]; then printf '%s\n' "${ta_err}" | sed 's/^/    /'; bad "ERROR lines in licoryx_taxii logs"; else ok "no ERROR lines in licoryx_taxii logs"; fi

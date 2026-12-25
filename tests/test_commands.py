@@ -121,7 +121,7 @@ class Env(object):
                              hint="Configured feeds: " + ", ".join(
                                  f["name"] for f in self.feeds))
 
-        def get_account(session_key, name):
+        def get_account(session_key, name, **kwargs):
             assert session_key == "session-key"
             if not name:
                 return {}

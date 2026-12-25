@@ -31,3 +31,13 @@ export = system
 [commands/taxii2reset]
 access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
 export = system
+
+# Credentials name the server their secret is sent to and, when they use an
+# existing Splunk credential, the app / realm / username of that
+# storage/passwords entry. Only administrators may read them (this also
+# closes configs/conf-licoryx_taxii_account); the account REST handler
+# additionally requires list_storage_passwords. taxii2feeds only reads the
+# credential name from inputs.conf.
+[licoryx_taxii_account]
+access = read : [ admin, sc_admin ], write : [ admin, sc_admin ]
+export = system
