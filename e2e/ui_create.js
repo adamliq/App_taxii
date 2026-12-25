@@ -619,6 +619,14 @@ async function main() {
       }
       await restDelete(context.request, 'licoryx_taxii_taxii2_feed', FEED);
       await restDelete(context.request, 'licoryx_taxii_account', CRED);
+      // Also the feed / credential of ui_splunk_credential.js (it recreates
+      // them), so screenshots 01 and 06 show the documented state.
+      const esFeed = process.env.FEED_ES || 'demo_feed_es';
+      if (await restExists(context.request, 'licoryx_taxii_taxii2_feed', esFeed)) {
+        await restResetCheckpoint(context.request, esFeed);
+      }
+      await restDelete(context.request, 'licoryx_taxii_taxii2_feed', esFeed);
+      await restDelete(context.request, 'licoryx_taxii_account', process.env.ES_CRED || 'taxii_es');
     }
     step = 'login'; await login(page);
     step = 'credential'; await createCredential(page, caPem);
@@ -641,6 +649,7 @@ module.exports = {
   log, shot, dump, dismissNoise, login, openUccPage, formScope, group, expandGroup,
   clearField, hasField, fillField, fieldKind, optionLocator, openSelect, chooseOption,
   selectField, clickSave, waitSaved, runRiskyPanels, waitDashboardIdle,
+  restResetCheckpoint, restExists, restDelete,
 };
 
 if (require.main === module) main();

@@ -34,7 +34,7 @@ class Env(object):
         self.built = []
         real_build = config.build_client
 
-        def get_account(session_key, name):
+        def get_account(session_key, name, **kwargs):
             assert session_key == "session-key"
             if not name:
                 return {}

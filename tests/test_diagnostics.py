@@ -140,6 +140,23 @@ def test_wrong_password_fails_authentication():
         assert checks[name]["status"] == SKIP
 
 
+def test_wrong_referenced_splunk_secret_points_to_the_splunk_credential():
+    """A rotated secret of an existing Splunk (ES) credential: the hint names the entry."""
+    with MockTaxiiServer(auth="basic", password="right") as srv:
+        auth = TaxiiAuth("basic", username="user", password=SECRET)
+        auth.credential_source = "splunk"
+        auth.splunk_reference = "search:es_taxii:user"
+        rows = run_diagnostics(_client(auth), srv.discovery_url, collection="Indicators",
+                               account_name="acct_es")
+    assert_well_formed(rows)
+    assert_no_secret(rows, SECRET)
+    row = by_check(rows)["authentication"]
+    assert row["status"] == FAIL
+    assert "splunk_credential=search:es_taxii:user" in row["detail"]
+    assert "Credential Management" in row["remediation"]
+    assert "Re-enter the secret" not in row["remediation"]
+
+
 def test_anonymous_against_protected_server():
     with MockTaxiiServer(auth="bearer") as srv:
         rows = run_diagnostics(_client(), srv.discovery_url, collection="Indicators")

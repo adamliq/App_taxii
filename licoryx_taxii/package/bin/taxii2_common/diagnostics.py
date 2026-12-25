@@ -422,6 +422,13 @@ class _Diagnostics(object):
         if auth is not None:
             auth_type = getattr(auth, "auth_type", "none")
             desc = "account={0} auth_type={1}".format(self.account_name or "(none)", auth_type)
+            source = getattr(auth, "credential_source", None)
+            if source == "splunk":
+                # Secret read from an existing Splunk credential (reference only).
+                desc += " credential_source=splunk splunk_credential={0}".format(
+                    getattr(auth, "splunk_reference", None) or "?")
+            elif source and self.account_name:
+                desc += " credential_source={0}".format(source)
             redacted = auth.redacted() if hasattr(auth, "redacted") else {}
             if auth_type == "basic" and redacted.get("username"):
                 desc += " username={0}".format(redacted.get("username"))
@@ -669,14 +676,25 @@ class _Diagnostics(object):
             status = getattr(exc, "status", None)
             if status in (401, 403):
                 remediation = _AUTH_REMEDIATION[status]
+                ref = getattr(auth, "splunk_reference", None)
                 if status == 401 and auth_type == "none":
                     remediation = ("The server requires authentication but the feed has no "
                                    "credential. Create one in Configuration > Credentials "
                                    "and select it on the feed.")
-                return self.add(number, name, FAIL, timer,
-                                "HTTP {0} with account={1} auth_type={2}".format(
-                                    status, self.account_name or "(none)", auth_type),
-                                remediation)
+                elif status == 401 and ref:
+                    remediation = (
+                        "The TAXII server rejected the credential (HTTP 401). The secret "
+                        "comes from the existing Splunk credential {0}: check its password "
+                        "where it is managed (ES: Configure > General settings > "
+                        "Credentials, or Credential Management in ES 7; Splunk: "
+                        "storage/passwords), e.g. after a rotation, and the auth type and "
+                        "username of the account in Configuration > Credentials."
+                        .format(ref))
+                detail = "HTTP {0} with account={1} auth_type={2}".format(
+                    status, self.account_name or "(none)", auth_type)
+                if ref:
+                    detail += " credential_source=splunk splunk_credential={0}".format(ref)
+                return self.add(number, name, FAIL, timer, detail, remediation)
             if status == 407:
                 return self.add(number, name, FAIL, timer,
                                 "HTTP 407: the proxy requires authentication",

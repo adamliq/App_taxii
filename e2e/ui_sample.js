@@ -397,4 +397,6 @@ async function main() {
   }
 }
 
-main();
+module.exports = { clickGetSample, sampleBox, restOpts };
+
+if (require.main === module) main();

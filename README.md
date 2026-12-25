@@ -27,7 +27,7 @@ Design details: [`docs/DESIGN.md`](docs/DESIGN.md).
 
 1. [Install on Splunk Cloud](#1-install-on-splunk-cloud)
 2. [Create credentials](#2-create-credentials)
-3. [Create feeds](#3-create-feeds) ([UI walkthrough with screenshots](#creating-a-feed-in-the-ui), [Get a sample of a feed](#get-a-sample-of-a-feed))
+3. [Create feeds](#3-create-feeds) ([UI walkthrough with screenshots](#creating-a-feed-in-the-ui), [a feed that uses an ES credential](#walkthrough-a-feed-that-uses-an-es-credential), [Get a sample of a feed](#get-a-sample-of-a-feed))
 4. [Proxy and logging](#4-proxy-and-logging)
 5. [REST API for automation](#5-rest-api-for-automation)
 6. [Searching the data](#6-searching-the-data)
@@ -92,8 +92,10 @@ On-premises Splunk Enterprise: install the same package with
 |---|---|
 | Name | Unique name (letters, digits, `_`; starts with a letter). Feeds refer to it. |
 | TAXII server URL | **Required.** The `https://` Discovery (or API root) URL of the server this credential is for. The credential is only ever sent to this server (same scheme, host and port) or to the server of a feed that uses it — the feed form's lookups, the save-time check and `\| taxii2test url=… account=…` refuse any other host. |
+| Secret | Where the password / API key / token comes from: **Stored in Licoryx TAXII** (default; also for credentials created before this option existed) or **Existing Splunk credential (e.g. ES Credential Management)**, see [below](#using-an-existing-splunk-credential-eg-from-es). |
 | Authentication type | `Username / password (HTTP Basic)`, `API key header`, `Bearer token`, or `None` (anonymous / client certificate only). |
-| Username / Password | For Basic auth. Password is **encrypted** (storage/passwords). |
+| Existing Splunk credential | Only for *Secret = Existing Splunk credential*: the `storage/passwords` entry, listed as `username — realm (app)`. |
+| Username / Password | For Basic auth. Password is **encrypted** (storage/passwords). With an existing Splunk credential the password field is hidden and the username is optional (blank = the username of the Splunk credential). |
 | API key header name | Header that carries the key for *API key header* (default `X-API-Key`). |
 | API key / Bearer token | The key or token (**encrypted**). Bearer tokens are sent as `Authorization: Bearer <token>`. |
 | Client certificate (PEM) | Optional mutual-TLS certificate (**encrypted**). Paste the PEM text including `-----BEGIN CERTIFICATE-----`. |
@@ -107,6 +109,68 @@ select the credential (§3).
 Encrypted fields are stored under the realm
 `__REST_CREDENTIAL__#licoryx_taxii#configs/conf-licoryx_taxii_account` and appear as
 `******` in the UI, the REST API and `licoryx_taxii_account.conf`.
+
+### Using an existing Splunk credential (e.g. from ES)
+
+If the TAXII password, API key or token is already in Splunk's credential store,
+you can reference it and avoid a second copy. In ES it would be in *Configure → General
+settings → Credentials* (ES 8) or *Configure → General → Credential Management*
+(ES 7), the credentials that TIF feeds use as `$user:<username>,realm:<realm>$`.
+Set **Secret** to *Existing Splunk credential* and pick the entry from **Existing
+Splunk credential**:
+
+A step-by-step walkthrough with screenshots and a feed follows [below](#walkthrough-a-feed-that-uses-an-es-credential).
+
+* **The list.** It shows the `storage/passwords` entries you can read in every app, labelled
+  `username — realm (app)` (`(no realm)` when the realm is blank), with the
+  Enterprise Security apps (`SplunkEnterpriseSecuritySuite`, `DA-ESS-*`, `SA-*`,
+  `missioncontrol`) first. Only names are listed, never secrets. The list needs
+  the `list_storage_passwords` capability. These entries are not listed and cannot
+  be referenced:
+  * other add-ons' internal UCC secrets (realm `__REST_CREDENTIAL__#…`), including Licoryx TAXII's own
+  * secrets Splunk's own apps keep for internal use (e.g. `splunk_secure_gateway`,
+    `splunk_instrumentation`, `splunk_assist`)
+  * private entries (sharing *user*): the feeds run as `nobody` and could not read them
+* **What is stored.** Only the reference `splunk_credential = <app>:<realm>:<username>`,
+  plus `credential_source = splunk`. Realm and username are percent-encoded, so
+  `search:es_taxii:taxii`, or `SplunkEnterpriseSecuritySuite::feed%40vendor.example`
+  when there is no realm. Licoryx TAXII never copies the secret. When you save, any
+  password / API key it had stored for this credential is deleted. The reference is
+  kept in `licoryx_taxii_account.conf`, which only `admin` / `sc_admin` can read
+  (`metadata/default.meta`, also for `configs/conf-licoryx_taxii_account`); the
+  Credentials REST handler additionally requires `list_storage_passwords`. Other roles
+  see only the credential name (e.g. in `| taxii2feeds`).
+* **How the secret is used.**
+  * Username / password: it is the password. The username is the credential's own
+    *Username* if you filled it in, else the Splunk credential's username.
+  * API key header: it is the key, sent in *API key header name*.
+  * Bearer token: it is the token.
+  * *None* cannot use a secret.
+  * Client certificate, key and CA bundle remain fields of the Licoryx TAXII credential.
+* **When it is read.** At every use: every poll of the modular input (system
+  session), the feed form's lookups, *Get sample*, verify-on-save and the search
+  commands (the user's session, which needs `list_storage_passwords` anyway). A
+  password changed in ES therefore applies at the next poll. The secret is never
+  cached on disk or logged.
+* **Server binding.** The credential still has its **TAXII server URL**. The referenced
+  secret is only sent to that server, or to the server of a feed that uses the
+  credential, exactly as for stored secrets.
+* **Checks.**
+  * Saving: the credential is refused (with the reason) if the entry cannot be read
+    with your session.
+  * Use: if the entry is later deleted, or no longer shared with the app or globally,
+    polls and `| taxii2test` fail with *The Splunk credential referenced by credential
+    'taxii_es' was not found or is not shared with Licoryx TAXII* and a hint. Feed
+    errors (checkpoint, logs, dashboards) name only the Licoryx TAXII credential,
+    never the app, realm or username of the referenced entry; look them up in
+    *Configuration → Credentials*.
+  * `| taxii2test` shows `credential_source=splunk splunk_credential=<app>:<realm>:<username>`
+    in its configuration step.
+* **Requirements.** The entry must be shared *App* or *Global*, with read access for the
+  role that runs the feeds. ES credentials are app-shared and readable by every
+  role by default.
+* **Certificates.** ES certificate files (*Certificates* tab, `auth/` files) cannot be
+  referenced. Paste the PEM into the credential instead.
 
 ## 3. Create feeds
 
@@ -251,6 +315,55 @@ Anyway**.
 The counts here include the harness's repeated runs.
 
 ![Overview dashboard](docs/screenshots/08_overview.png)
+
+### Walkthrough: a feed that uses an ES credential
+
+These screenshots come from the same container (`node e2e/ui_splunk_credential.js`).
+ES is simulated by the `storage/passwords` entry ES Credential Management would
+create: app `search`, realm `es_taxii`, username `taxii`, sharing *Global*
+(`POST /servicesNS/nobody/search/storage/passwords name=taxii realm=es_taxii
+password=…`, which creates it with sharing *App*, then
+`POST /servicesNS/nobody/search/storage/passwords/es_taxii%3Ataxii%3A/acl
+sharing=global owner=nobody`).
+
+**1. Credential.** *Configuration → Credentials → Add*. Name `taxii_es`, TAXII
+server URL `https://localhost:8443/`, *Username / password (HTTP Basic)*, **Secret**
+= *Existing Splunk credential*. The password field disappears (whatever the
+authentication type), and the username becomes optional. Open **Existing Splunk
+credential**: the list shows `taxii — es_taxii (search)`, names only, never the
+secret, and no add-on internal entries. Pick it, paste the CA PEM under *Client
+certificate and private CA (optional)* and click **Add**.
+
+![Existing Splunk credential list](docs/screenshots/16_credential_splunk_source.png)
+
+**2. Saved.** The *Secret* column shows *Existing Splunk credential*. The stanza in
+`licoryx_taxii_account.conf` holds `credential_source = splunk` and
+`splunk_credential = search:es_taxii:taxii`, and Licoryx TAXII has no secret entry of
+its own for `taxii_es`.
+
+![Credentials table with the referencing credential](docs/screenshots/17_credential_splunk_saved.png)
+
+**3. Feed.** *Inputs → Create New Input*: name `demo_feed_es`, credential `taxii_es`,
+URL `https://localhost:8443/taxii2/`. The API root and collection lists are read live
+from the server with the referenced secret, and **Get sample** returns objects.
+**Add** verifies the feed on save, again with the referenced secret.
+
+![Feed form using the referencing credential](docs/screenshots/18_feed_splunk_credential.png)
+
+![Get sample with the referenced secret](docs/screenshots/18b_feed_splunk_credential_sample.png)
+
+**4. Check.** `| taxii2feeds` shows `demo_feed_es` with health `ok` after its first
+poll, and `| taxii2test feed=demo_feed_es` passes every step. Step 1 shows
+`credential_source=splunk splunk_credential=search:es_taxii:taxii`.
+
+**5. Rotation.** Change the password of the entry in ES (or storage/passwords). The
+next poll and `| taxii2test` use the new password; nothing changes in Licoryx TAXII.
+If the new password is wrong, step 6 (*authentication*) fails with `HTTP 401 …
+credential_source=splunk splunk_credential=search:es_taxii:taxii`, and its remediation
+points to the Splunk credential rather than to Licoryx TAXII. If the entry is
+deleted, step 1 fails with *The Splunk credential 'taxii' (realm 'es_taxii') in app
+'search' (used by credential 'taxii_es') was not found or is not shared with Licoryx
+TAXII*, and saving the credential is refused with the same message.
 
 ### Get a sample of a feed
 
@@ -404,6 +517,17 @@ curl -s -H "$AUTH" "$APP/licoryx_taxii_account" -d output_mode=json \
   --data-urlencode client_cert_pem@client.crt \
   --data-urlencode client_key_pem@client.key \
   --data-urlencode ca_bundle_pem@isac-ca.pem
+
+# Credential that uses an existing Splunk credential (e.g. from ES Credential
+# Management): realm es_taxii, username taxii, in app SplunkEnterpriseSecuritySuite.
+# Refused (HTTP 400) when the entry cannot be read. List the choices with
+# GET $APP/licoryx_taxii_splunk_credentials (label, value = the reference,
+# username, realm, app, sharing, es; no secrets; needs list_storage_passwords).
+curl -s -H "$AUTH" "$APP/licoryx_taxii_account" -d output_mode=json \
+  --data-urlencode name=vendor_es -d auth_type=basic \
+  --data-urlencode server_url=https://taxii.vendor-x.example/taxii2/ \
+  -d credential_source=splunk \
+  --data-urlencode splunk_credential=SplunkEnterpriseSecuritySuite:es_taxii:taxii
 
 # List / read (secrets are masked)
 curl -s -H "$AUTH" "$APP/licoryx_taxii_account?output_mode=json"
@@ -655,6 +779,7 @@ arguments**, with the password held in the credential manager and referenced as
 | `description` | | Feed → **Description** |
 | `taxii_username` POST arg | `taxii_username="svc_splunk"` | Credential → **Username** (auth type *Username / password*) |
 | `taxii_password` POST arg | `taxii_password="$user:svc_splunk$"` | Credential → **Password** — stored encrypted in `storage/passwords`, the same credential manager TIF reads `$user:…$` from. The feed references the credential by name (**Credential** field) instead of `$user:…$`. |
+| `$user:<username>,realm:<realm>$` credential (ES Credential Management; also `taxii_username` + `taxii_username_realm` without `taxii_password`, or a TAXII 2 feed's selected credential) | `$user:taxii,realm:es_taxii$` | Credential → **Secret** = *Existing Splunk credential*, then pick `taxii — es_taxii (<app>)` in **Existing Splunk credential**. The existing secret is used where it is, and rotation in ES applies at the next poll. See §2. |
 | `cert_file` | `$SPLUNK_HOME/etc/apps/…/client.pem` | Credential → **Client certificate (PEM)** (paste the PEM text — Splunk Cloud has no file system access) |
 | `key_file` | `…/client.key` | Credential → **Client private key (PEM)** |
 | SSL CA / custom trust | | Credential → **Additional trusted CA certificates (PEM)** |
@@ -722,6 +847,17 @@ docs/DESIGN.md                design specification
   writing fails). Pass-phrase protected keys are refused with a clear error (convert
   with `openssl pkey -in key.pem -out key-unencrypted.pem`); OpenSSL is never allowed
   to prompt for a pass phrase.
+* A credential that uses an existing Splunk credential stores only its reference
+  (`<app>:<realm>:<username>`). The secret is read from `storage/passwords` at every
+  use and kept in memory only. The picker endpoint lists names only (it requests
+  `f=username&f=realm&f=eai:acl`, drops any secret key, and never passes user input
+  to `search=`, which would also match secret values). Add-on-internal, Splunk-internal
+  and private entries can be neither listed nor referenced. Both the picker and
+  the save-time check require `list_storage_passwords`. The reference itself is in
+  `licoryx_taxii_account.conf`, readable only by `admin` / `sc_admin`
+  (`metadata/default.meta`; the Credentials handler also requires
+  `list_storage_passwords` in code), and errors at run time name only the Licoryx
+  TAXII credential, not the referenced app / realm / username.
 * Credential values containing line breaks or other control characters are refused
   (trailing newlines are stripped) and their values never appear in errors.
   Unexpected exceptions are reported by class name only in the checkpoint, logs and
